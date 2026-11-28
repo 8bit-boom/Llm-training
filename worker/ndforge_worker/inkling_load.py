@@ -227,6 +227,10 @@ def load_packed(folder, device=None, dtype=None, on_tensor=None):
     class _NoExperts(nn.Module):                            # the real experts are 48 GB: they are never built here
         def __init__(self, config):
             super().__init__()
+            # transformers' weight initialisation (post_init) treats this class like the real one (it patches the same name) and normal_()s these two:
+            # empty tensors keep it happy and cost nothing; the packed experts replace the whole module below
+            self.gate_up_proj = nn.Parameter(torch.empty(0), requires_grad=False)
+            self.down_proj = nn.Parameter(torch.empty(0), requires_grad=False)
     real = mmod.Inkling2LoopExperts
     mmod.Inkling2LoopExperts = _NoExperts
     old_default = torch.get_default_dtype()
