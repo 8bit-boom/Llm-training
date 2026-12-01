@@ -40,7 +40,7 @@ test("the checker catches the two mistakes that happened", () => {
 
 test("the tokens and flags of the destructive commands are never an Option with a permissive default", () => {
   const c = rustCommands();
-  for (const [cmd, keys] of Object.entries({ storage_delete: ["ids", "dryRun", "pinned", "allowPinned"], imatrix_delete: ["id"], quantcheck_delete: ["id"], quantcheck_delete_logits: ["id"], reshape_remove: ["name"], model_remove: ["id"], transformers_upgrade_start: ["confirm"], transformers_rollback_start: ["confirm", "version"] }))
+  for (const [cmd, keys] of Object.entries({ storage_delete: ["ids", "dryRun", "pinned", "allowPinned"], imatrix_delete: ["id"], quantcheck_delete: ["id"], quantcheck_delete_logits: ["id"], reshape_remove: ["name"], model_remove: ["id"], transformers_upgrade_start: ["confirm"], transformers_rollback_start: ["confirm", "version"], vllm_image_start: ["confirm", "image"], vllm_image_back: ["confirm"], release_watch_check: ["auto"] }))
     for (const k of keys) assert.ok(c[cmd].find((p) => p.key === k).required, `${cmd}.${k} must be required`);
 });
 
@@ -63,5 +63,22 @@ test("Upgrade transformers: confirm is a required bool (a mis-spelled or missing
   assert.ok(checkArgs("transformers_rollback_start", { confirm: true }).length >= 1, "the version is required too");
   const calls = invokeCalls(js).filter((x) => x.cmd.startsWith("transformers_"));
   assert.deepEqual(calls.map((x) => x.cmd).sort(), ["transformers_rollback_start", "transformers_upgrade_plan", "transformers_upgrade_plan", "transformers_upgrade_start"]);
+  for (const x of calls) assert.deepEqual(checkArgs(x.cmd, Object.fromEntries((x.keys || []).map((k) => [k, 1]))), [], `line ${x.line}`);
+});
+
+test("the vLLM image action and the release check: confirm, image and auto are required, spelled in camelCase, and app.js calls them with those keys", () => {
+  const c = rustCommands();
+  assert.deepEqual(c.vllm_image_start.map((p) => [p.key, p.required]), [["confirm", true], ["image", true]]);
+  assert.deepEqual(c.vllm_image_back.map((p) => [p.key, p.required]), [["confirm", true]]);
+  assert.deepEqual(c.release_watch_check.map((p) => [p.key, p.required]), [["auto", true]]);
+  assert.deepEqual(c.vllm_image_plan, []);
+  for (const bad of [{}, { confirmed: true, image: "x" }, { confirm: true }, { confirm: true, image_name: "x" }]) assert.ok(checkArgs("vllm_image_start", bad).length >= 1, JSON.stringify(bad));
+  assert.deepEqual(checkArgs("vllm_image_start", { confirm: true, image: "vllm/vllm-openai:nightly" }), []);
+  assert.ok(checkArgs("vllm_image_back", {}).length >= 1 && checkArgs("vllm_image_back", { confirmed: true }).length >= 1);
+  assert.deepEqual(checkArgs("vllm_image_back", { confirm: true }), []);
+  assert.ok(checkArgs("release_watch_check", {}).length >= 1 && checkArgs("release_watch_check", { Auto: true }).length >= 1);
+  assert.deepEqual(checkArgs("release_watch_check", { auto: false }), []);
+  const calls = invokeCalls(js).filter((x) => x.cmd.startsWith("vllm_image_") || x.cmd === "release_watch_check");
+  assert.deepEqual(calls.map((x) => x.cmd).sort(), ["release_watch_check", "vllm_image_back", "vllm_image_plan", "vllm_image_start"]);
   for (const x of calls) assert.deepEqual(checkArgs(x.cmd, Object.fromEntries((x.keys || []).map((k) => [k, 1]))), [], `line ${x.line}`);
 });
