@@ -206,7 +206,7 @@ impl AppModel {
     /// Saves the experimental vLLM engine settings (docs/VLLM.md) after checking them; nothing is started.
     pub fn vllm_set(&mut self, v: crate::settings::VllmSettings) -> Result<()> {
         let mut v = v;
-        for f in [&mut v.kind, &mut v.image, &mut v.distro, &mut v.venv, &mut v.url, &mut v.model_volume, &mut v.model_dir, &mut v.teacher_repo] {
+        for f in [&mut v.kind, &mut v.image, &mut v.inkling_image, &mut v.distro, &mut v.venv, &mut v.url, &mut v.model_volume, &mut v.model_dir, &mut v.teacher_repo] {
             *f = f.trim().to_string();
         }
         if v.kind.is_empty() {
@@ -504,7 +504,9 @@ impl AppModel {
         let m = find(model_id).ok_or_else(|| Error::new("That model is not in the list any more."))?;
         let have = Self::moe_have(&m.family);
         let repo = if check_repo && m.family == "inkling2" { Some(mc::fetch_repo_state()?) } else { None };
-        Ok(mc::report(&m.family, &have, repo.as_ref()))
+        // the Ollama servers of the Export step, asked for their version (a few seconds at most, in parallel; no answer = "not checked")
+        let ollama = (m.family == "inkling2").then(|| mc::probe_ollama(&Settings::load().ollama_servers.iter().map(|o| (o.name.clone(), o.url.clone())).collect::<Vec<_>>()));
+        Ok(mc::report_with_ollama(&m.family, &have, repo.as_ref(), ollama.as_deref()))
     }
 
     /// The versions of the software here that Inkling-2-Mini cares about (the worker's `hello`, llama.cpp's install record, the vLLM setting); None where they are not known.
@@ -522,7 +524,7 @@ impl AppModel {
         have.llama_tag = crate::envmgr::llamacpp::read_info(&cfg.install_dir()).ok().flatten().map(|i| i.tag);
         let v = Settings::load().vllm;
         if v.enabled {
-            have.vllm = Some(v.image);
+            have.vllm = Some(crate::vllm::settings_for(&v, family).image);          // the Inkling image when one is set, else the pinned one
         }
         have
     }

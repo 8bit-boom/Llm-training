@@ -14,6 +14,12 @@ use crate::error::{Error, Result};
 pub const MIN_TRANSFORMERS: &str = "5.24.0";
 pub const MIN_LLAMA_BUILD: u32 = 12611;
 pub const MIN_VLLM: &str = "0.35.0";
+/// The first Ollama release that lists "Inkling 2 Mini" (v0.40.17, 10 Nov 2026; read from Ollama's release page on 2026-12-01). It is the minimum for the model's NAME to exist, not a promise that it runs on a PC.
+pub const MIN_OLLAMA: &str = "0.40.17";
+/// Said with EVERY Ollama line, whatever the version or whether the server answered: what Ollama's own notes say about where Inkling 2 Mini runs.
+pub const OLLAMA_CAVEAT: &str = "Ollama's own release notes (v0.40.17, 10 Nov 2026) say Inkling 2 Mini is supported on Apple silicon only in that release and that PC support will follow; the later releases up to v0.40.19 only mention Metal speed-ups and general Inkling fixes, so PC (NVIDIA or CPU) support has not been announced. On a Windows/NVIDIA or Linux server, use llama.cpp or Unsloth Studio for this model instead of Ollama.";
+/// How to update a server this program cannot update (it never installs or changes Ollama, and runs no command there).
+pub const OLLAMA_UPDATE_HOWTO: &str = "This program does not update Ollama, and it runs no command on that server. Update it the way it was installed there: the installer from ollama.com on Windows or macOS, the install script or the package on Linux, or a newer Ollama app or image on a NAS such as TrueNAS (the server's own update path). Then press \"Check the software again\".";
 /// The Hugging Face revision of thinkingmachines/Inkling-2-Mini this program was written against (2026-11-24, "Add evaluation results").
 pub const TESTED_SHA: &str = "c9d028302cd0f035fdf8e7e91f089a4ce94d2195";
 pub const REPO: &str = "thinkingmachines/Inkling-2-Mini";
@@ -137,6 +143,48 @@ pub fn findings(family: &str, have: &Have) -> Vec<Finding> {
     out
 }
 
+/// What the quick look at one Ollama server found (`GET /api/version`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OllamaSeen {
+    pub name: String,
+    pub url: String,
+    /// None = not checked (the server did not answer in time)
+    pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Asks every configured Ollama server for its version, all at once, each with a short timeout (the answer is at most about 3 seconds away, however many servers are listed and whatever they do).
+pub fn probe_ollama(servers: &[(String, String)]) -> Vec<OllamaSeen> {
+    let handles: Vec<_> = servers.iter().cloned().map(|(name, url)| std::thread::spawn(move || {
+        let c = crate::export::ollama::Ollama::quick(&url);
+        match c.version() {
+            Ok(v) if v != "?" => OllamaSeen { name, url, version: Some(v), error: None },
+            Ok(_) => OllamaSeen { name, url, version: None, error: Some("it answered, but not with a version number".into()) },
+            Err(_) => OllamaSeen { name, url, version: None, error: Some("no answer within 3 seconds (it is off, or not reachable from this computer)".into()) },
+        }
+    })).collect();
+    handles.into_iter().zip(servers).map(|(h, (name, url))| h.join().unwrap_or(OllamaSeen { name: name.clone(), url: url.clone(), version: None, error: Some("the check failed".into()) })).collect()
+}
+
+/// The "Ollama" line of the software list. Unlike the others it is about a SERVER the person runs (this PC or another computer): the program only reads its version and never changes it.
+/// Too old = a version before `MIN_OLLAMA`; "ok" only means the model's name exists there, NOT that the model runs on that server: the caveat about Apple silicon is part of the message every time.
+/// It blocks only the Ollama step of the export (`blocks: "export install"`); `summary` and the plans never read it, so an old Ollama or a PC without support stops nothing else.
+pub fn ollama_finding(seen: &[OllamaSeen]) -> Finding {
+    let need = format!("{MIN_OLLAMA} or newer");
+    let line = |o: &OllamaSeen| match &o.version {
+        Some(v) if version_at_least(v, MIN_OLLAMA) => format!("{} runs Ollama {v}: new enough for the model's name (needs {MIN_OLLAMA})", o.name),
+        Some(v) => format!("{} runs Ollama {v}: too old, Inkling 2 Mini first appears in Ollama {MIN_OLLAMA}", o.name),
+        None => format!("{}: not checked ({})", o.name, o.error.as_deref().unwrap_or("no answer")),
+    };
+    let known: Vec<&OllamaSeen> = seen.iter().filter(|o| o.version.is_some()).collect();
+    let old = known.iter().any(|o| !version_at_least(o.version.as_deref().unwrap_or(""), MIN_OLLAMA));
+    let status = if seen.is_empty() || known.is_empty() { "unknown" } else if old { "too_old" } else { "ok" };
+    let lines = if seen.is_empty() { "No Ollama server is set up (Export, Ollama), so nothing was checked.".to_string() } else { format!("{}.", seen.iter().map(line).collect::<Vec<_>>().join("; ")) };
+    let have = if known.is_empty() { None } else { Some(known.iter().map(|o| format!("{} {}", o.name, o.version.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(", ")) };
+    Finding { tool: "Ollama".into(), need, have, status: status.into(), message: format!("{lines} {OLLAMA_CAVEAT}"),
+              fix: if status == "ok" { String::new() } else { OLLAMA_UPDATE_HOWTO.into() }, command: None, rollback: None, blocks: "export install".into() }
+}
+
 /// "ok" when nothing blocks the whole model, else a one-line summary of what is old, for a banner.
 pub fn summary(fs: &[Finding]) -> Option<String> {
     let old: Vec<&str> = fs.iter().filter(|f| f.status == "too_old").map(|f| f.tool.as_str()).collect();
@@ -195,6 +243,19 @@ pub fn fetch_repo_state() -> Result<RepoState> {
 
 /// The whole answer of the window command `moe_compat`.
 pub fn report(family: &str, have: &Have, repo: Option<&RepoState>) -> Value {
-    let fs = findings(family, have);
-    json!({"family": family, "findings": fs, "summary": summary(&fs), "repo": repo, "tested_sha": TESTED_SHA})
+    report_with_ollama(family, have, repo, None)
+}
+
+/// `report` plus the "Ollama" line (`ollama` = what the quick look found; None = not looked at, the line is left out). The banner `summary` is made from the other lines only.
+pub fn report_with_ollama(family: &str, have: &Have, repo: Option<&RepoState>, ollama: Option<&[OllamaSeen]>) -> Value {
+    let mut fs = findings(family, have);
+    let sum = summary(&fs);
+    let mut v = json!({"family": family, "summary": sum, "repo": repo, "tested_sha": TESTED_SHA});
+    if let (Some(seen), false) = (ollama, fs.is_empty()) {
+        fs.push(ollama_finding(seen));
+        v["ollama"] = json!(seen);
+        v["ollama_caveat"] = json!(OLLAMA_CAVEAT);
+    }
+    v["findings"] = json!(fs);
+    v
 }

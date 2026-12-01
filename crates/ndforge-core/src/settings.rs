@@ -106,6 +106,8 @@ pub struct VllmSettings {
     pub kind: String,
     /// the pinned image of the docker kinds
     pub image: String,
+    /// an image for the Inkling teacher only (docs/VLLM.md, "The image that loads Inkling"); empty (the default) = the pinned `image` is used for everything. Every other model keeps `image`.
+    pub inkling_image: String,
     /// the WSL distribution (empty: the default one)
     pub distro: String,
     /// the vLLM environment inside WSL (kind "wsl")
@@ -134,7 +136,7 @@ pub struct VllmSettings {
 
 impl Default for VllmSettings {
     fn default() -> Self {
-        VllmSettings { enabled: false, kind: "auto".into(), image: "vllm/vllm-openai:v0.34.0".into(), distro: String::new(), venv: "~/.ndforge/vllm".into(), url: String::new(),
+        VllmSettings { enabled: false, kind: "auto".into(), image: "vllm/vllm-openai:v0.34.0".into(), inkling_image: String::new(), distro: String::new(), venv: "~/.ndforge/vllm".into(), url: String::new(),
             model_volume: "ndforge-vllm-hf".into(), model_dir: String::new(), teacher_repo: "cyankiwi/Qwen3.8-27B-AWQ-INT4".into(), adapter_rounds: false, kv_cache_dtype: "auto".into(), kv_cache_dtype_teacher: false, llama_cache_type: "f16".into(), wslc: serde_json::json!({}), teacher: VllmTeacherSettings::default() }
     }
 }

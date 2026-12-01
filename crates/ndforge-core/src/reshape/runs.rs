@@ -1078,6 +1078,7 @@ pub fn vllm_teacher_gate(dir: &Path, spec: &HealSpec, origin: &str, mode: &str) 
     if mode != "cache" {
         return Err(Error::new("vLLM makes the original's SAVED answers: this card heals with the original next to the student (no saved answers), so vLLM cannot be used here."));
     }
+    let s = crate::vllm::settings_for(&s, origin);          // another image only for Inkling (and only when set); the refusal above is untouched
     let route = crate::vllm::teacher_route(&s.teacher, origin);
     if route["route"] == "refused" {
         return Err(Error::new(route["reason"].as_str().unwrap_or("The vLLM teacher route is refused.")));
