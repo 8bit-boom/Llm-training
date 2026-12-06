@@ -156,6 +156,7 @@ from pathlib import Path  # noqa: E402
 from . import ckpt, fsutil, generaltext, healmem, protocol, safetensors_io  # noqa: E402
 from .cachewrite import CACHE_FORMAT, CacheWriter, SharedCacheWriter, cache_matches, read_cache_index  # noqa: E402,F401
 from .reshape import ReshapeError  # noqa: E402
+from .families import tokenizer_dir
 
 from .generaltext import DEFAULT_ID as DEFAULT_GENERAL      # mlabonne/open-perfectblend: open (Apache-2.0); the gated Nemotron set stays selectable in the app
 MIN_GENERAL_ROW = 16                                         # windows shorter than this many tokens are dropped
@@ -908,7 +909,7 @@ def run_cache(cfg: dict) -> int:
     teacher_dir = reshapejob._resolve_source(cfg["teacher"]["repo"])
     _require_same_ids(teacher_dir, student)
     from transformers import AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(str(student))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(student)))
     again = _reusable_rows(out, cfg, k, max_seq, student) if cfg.get("reuse_rows") else None
     if again:
         rows, stats = again

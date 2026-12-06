@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from . import cachewrite, protocol, vllmcache
+from .families import tokenizer_dir
 
 # HEURISTICS (not measured): both numbers must hold for the better verdict.
 THRESHOLDS = {"same": {"top1": 0.97, "kl": 0.02}, "close": {"top1": 0.93, "kl": 0.08}, "max_no_overlap": 0.01}
@@ -186,7 +187,7 @@ def prepare(job: dict, np, k: int, n_want: int, max_seq: int, teacher_dir, weigh
     else:
         from transformers import AutoTokenizer
         student = Path(job["student"])
-        tok = AutoTokenizer.from_pretrained(str(student))
+        tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(student)))
         all_rows, _stats = distilljob.build_rows(tok, job["data"], job["model"].get("family", "generic"), max_seq, int(job.get("seed", 3407)))
         proj = [r for r in all_rows if r.get("source") == "project"] or all_rows
         rows = [proj[i] for i in pick_rows(len(proj), n_want, np)]

@@ -22,12 +22,38 @@ FAMILIES = {
                  "think": {"open": "<|content_thinking|>", "close": "<|end_message|>", "answer_open": "<|content_text|>", "turn_open": "<|message_model|>", "format": "segments",
                            "effort_on": "high", "effort_off": "none"},
                  "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0}},
+    # Qwen4-35B-A3B: the template (the tokenizer-compat/ one) always writes a system line "Reasoning effort is set to <effort>." (xhigh | high | low | off, default high); an answer is
+    #   <|im_start|>assistant\n<think>REASONING</think>CONTENT<|im_end|>\n      (no newlines around the tags; effort off writes "<think></think>" in front of the content)
+    # so a practice prompt (thinking off) ends with "<think></think>", and the part the template itself marks as the model's ({% generation %}) is CONTENT + "<|im_end|>".
+    # `enable_thinking` is accepted too, but a template raises when it conflicts with reasoning_effort, so only one of them is ever passed. Sampling: the card's thinking set.
+    # The tokenizer is always the standard one in tokenizer-compat/ (never remote code), loaded with sanitize_control_tokens (docs/QWEN4_MOE.md).
+    "qwen4": {"prompt_kwargs": {"reasoning_effort": "off"}, "end": "<|im_end|>\n", "loader": "FastLanguageModel", "thinks": True,
+              "think": {"effort_on": "high", "effort_off": "off"}, "default_non_thinking": True,
+              "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+              "sampling_non_thinking": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
+              "tokenizer_dir": "tokenizer-compat", "tokenizer_kwargs": {"sanitize_control_tokens": True}},
     # anything else with a chat template: the tokenizer's own end-of-sequence token closes the answer
     "generic": {"prompt_kwargs": {}, "end": None, "loader": "FastLanguageModel"},
 }
 
 # LoRA target modules by loader (Unsloth's own recipes: FastLanguageModel takes a list; FastModel selects parts of the model)
 QWEN_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+
+def tokenizer_dir(path):
+    """Where to load the tokenizer from. A Qwen4 folder has a standard fast tokenizer in tokenizer-compat/ and a root tokenizer that needs remote code (auto_map; never run); every other
+    folder, and every Hub name, comes back unchanged."""
+    from pathlib import Path
+    try:
+        p = Path(str(path))
+        if p.is_dir() and (p / "tokenizer-compat" / "tokenizer_config.json").is_file():
+            import json
+            cfg = json.loads((p / "tokenizer_config.json").read_text(encoding="utf-8")) if (p / "tokenizer_config.json").is_file() else {}
+            if cfg.get("auto_map") or not (p / "tokenizer.json").is_file():
+                return str(p / "tokenizer-compat")
+    except (OSError, ValueError):
+        pass
+    return str(path) if isinstance(path, str) else path
 
 
 def family(name: str) -> dict:

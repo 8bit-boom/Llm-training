@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from .families import tokenizer_dir
 
 IDS_FILES = ("tokenizer.json", "vocab.json", "merges.txt", "tokenizer.model", "added_tokens.json")
 ADDED_KEYS = ("content", "id", "special", "normalized", "lstrip", "rstrip", "single_word")
@@ -171,7 +172,7 @@ def default_loader(folder):
         from transformers import AutoTokenizer
     except ImportError as exc:
         raise TransformersMissing(str(exc)) from exc
-    return AutoTokenizer.from_pretrained(str(folder))
+    return AutoTokenizer.from_pretrained(tokenizer_dir(str(folder)))
 
 
 def _show(text: str) -> str:

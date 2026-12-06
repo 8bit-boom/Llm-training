@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from . import protocol
-from .families import family
+from .families import family, tokenizer_dir
 
 
 def _dtype():
@@ -80,7 +80,7 @@ def run(cfg: dict) -> int:
     which = cfg.get("which") or ["original", "trained"]
     qs = cfg["questions"]
     total = len(qs) * len(which)
-    tok = AutoTokenizer.from_pretrained(cfg["model"]["repo"])
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(cfg["model"]["repo"]))
     from .data import text_tokenizer
     inner = text_tokenizer(tok)         # a processor (a multimodal model) has no pad token of its own: set it on its text tokenizer
     if inner.pad_token is None:

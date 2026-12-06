@@ -6,6 +6,9 @@ Two kinds of layout are known:
   rest, see docs/MOE_GUIDE.md), the first axis of every one of them is the expert. The model has 4 "attention-residual blocks" of 6 layers and runs the middle two
   blocks (layers 6-17) `num_passes` times (a loop), so a token visits 48 layer-slots although there are 24 layers.
 * per-expert layouts (`qwen3_moe`, `qwen3_5_moe`, `mixtral`): one weight per expert and projection; the experts of a layer are renumbered when some are removed.
+* `qwen4_moe` (Qwen/Qwen4-35B-A3B): experts of a layer are TWO fused BF16 tensors (`mlp.experts.gate_up_proj [E, 2I, H]`, `mlp.experts.down_proj [E, H, I]`) with the expert on
+  the first axis, a softmax router with renormalised top-k, one shared expert, hyper-connections (4 residual streams), a hashed n-gram table on layer 1 (PLE, 20.5 B parameters,
+  128 shards) and an MTP layer with its own experts inside the main shards. Only expert and top-k cuts are built so far (docs/QWEN4_MOE.md).
 
 Every function here is pure. The cut itself (writing files) lives in `reshapejob.py`; the golden tests are `tests/test_moe_layout.py` and `tests/test_moe_config.py`.
 """
@@ -22,8 +25,15 @@ COUNT_STEP = 16                      # expert counts are multiples of this (owne
 MIN_EXPERTS = 32                     # ... and never below this
 MAX_REMOVED = 0.5                    # ... and at most this share of the experts per stage
 MIN_PER_TOPK = 4                     # never fewer experts than this many times the per-token count
+QWEN4 = "qwen4_moe"                  # Qwen/Qwen4-35B-A3B (model_type of the config; the text part is "qwen4_moe_text")
+QWEN4_PREVIEW = "qwen4_exp"          # the internal preview of the same code in transformers 5.25: not a released model, refused
+# Per-family rules for the kept-expert counts. A family that is not listed uses the constants above (unchanged for Inkling and the per-expert layouts).
+FAMILY_LIMITS = {
+    QWEN4: {"step": 16, "min_experts": 64, "max_removed": 0.5, "min_per_topk": 8},         # D2: 256 -> 192 -> 128 -> 96 -> 64, never below 8 x top-k
+}
 
 INKLING_LAYER = re.compile(r"^model\.llm\.layers\.(\d+)\.(.+)$")
+QWEN4_LAYER = re.compile(r"^model\.language_model\.layers\.(\d+)\.(.+)$")
 _EXPERT_PER_KEY = re.compile(r"^(?P<pre>.*?\.layers\.)(?P<layer>\d+)\.(?P<mid>.*?experts\.)(?P<e>\d+)\.(?P<rest>.+)$")
 _PER_EXPERT_LAYERS = re.compile(r"^(model\.language_model\.layers\.|model\.layers\.|language_model\.model\.layers\.)(\d+)\.(.+)$")
 
@@ -43,11 +53,14 @@ LAYOUTS = {
                     "scoring": "softmax", "status": "supported"},
     "mixtral": {"arch": "mixtral", "fused": False, "packed": False, "count_key": "num_local_experts", "topk_key": "num_experts_per_tok", "inter_key": "intermediate_size",
                 "scoring": "softmax", "status": "experimental"},
+    QWEN4: {"arch": QWEN4, "family": "qwen4", "fused": True, "packed": False, "count_key": "num_experts", "topk_key": "num_experts_per_tok", "inter_key": "moe_intermediate_size",
+            "scoring": "softmax_topk_renorm", "shared": True, "ple": True, "hc": 4, "status": "supported"},
 }
 REFUSED_LAYOUTS = {
     "deepseek_v3": "DeepSeek-style routing picks experts in groups (n_group, topk_group); removing experts would break that grouping, so MoE cuts are not offered for it yet.",
     "gpt_oss": "gpt-oss stores its experts in a block-quantized form with biases; MoE cuts are not offered for it yet.",
     INKLING_SMALL: "Inkling 2 Small (310 GB) is not supported; only Inkling-2-Mini can be cut.",
+    QWEN4_PREVIEW: "This is the internal preview of the Qwen4 code (qwen4_exp), not the released model; use Qwen/Qwen4-35B-A3B.",
 }
 
 
@@ -162,6 +175,8 @@ def classify(name: str, arch: str = INKLING) -> tuple:
     attn_res, conv, norm, vision, mtp, other. `expert_companion` has the expert on its first axis (scales, amax); `expert_shared` is one value for the whole layer."""
     if arch == INKLING:
         return _classify_inkling(name)
+    if arch == QWEN4:
+        return _classify_qwen4(name)
     return _classify_per_expert(name)
 
 
@@ -341,25 +356,36 @@ def blocks_removed_ok(cfg: dict, drop_blocks: list[int]) -> str | None:
 
 # ------------------------------------------------------------------------------------------------------------------ the config surgery
 
-def expert_counts_allowed(experts: int, top_k: int, stage_floor: float = 1 - MAX_REMOVED) -> list[int]:
-    """kept-expert counts the planner may offer, largest first: multiples of 16, not below 32 and not below 4 x top-k, at most half removed in one stage"""
-    floor = max(MIN_EXPERTS, MIN_PER_TOPK * top_k, math.ceil(experts * stage_floor))
-    floor = -(-floor // COUNT_STEP) * COUNT_STEP
-    return [n for n in range(experts - COUNT_STEP, floor - 1, -COUNT_STEP) if n >= 1]
+def limits_of(arch: str | None) -> dict:
+    """the rules for kept-expert counts of a family: step, min_experts, max_removed, min_per_topk (the module constants when the family has none of its own)"""
+    return FAMILY_LIMITS.get(arch or "", {"step": COUNT_STEP, "min_experts": MIN_EXPERTS, "max_removed": MAX_REMOVED, "min_per_topk": MIN_PER_TOPK})
 
 
-def check_experts_kept(experts: int, top_k: int, keep: int, stage_floor: float = 1 - MAX_REMOVED) -> None:
-    """MoeError for a kept-expert count the rules forbid (owner's decision D4)"""
+def expert_counts_allowed(experts: int, top_k: int, stage_floor: float | None = None, arch: str | None = None) -> list[int]:
+    """kept-expert counts the planner may offer, largest first: multiples of the family's step (16), not below its minimum (32; 64 for Qwen4) and not below its number of times
+    the experts used per token (4; 8 for Qwen4), at most half removed in one stage"""
+    lim = limits_of(arch)
+    step = lim["step"]
+    stage_floor = 1 - lim["max_removed"] if stage_floor is None else stage_floor
+    floor = max(lim["min_experts"], lim["min_per_topk"] * top_k, math.ceil(experts * stage_floor))
+    floor = -(-floor // step) * step
+    return [n for n in range(experts - step, floor - 1, -step) if n >= 1]
+
+
+def check_experts_kept(experts: int, top_k: int, keep: int, stage_floor: float | None = None, arch: str | None = None) -> None:
+    """MoeError for a kept-expert count the rules forbid (owner's decisions D4 for Inkling, D2 for Qwen4)"""
+    lim = limits_of(arch)
+    stage_floor = 1 - lim["max_removed"] if stage_floor is None else stage_floor
     if keep >= experts:
         raise MoeError("The kept number of experts must be smaller than the number the model has.")
-    if keep % COUNT_STEP:
-        raise MoeError(f"The number of experts to keep must be a multiple of {COUNT_STEP}.")
-    if keep < MIN_EXPERTS:
-        raise MoeError(f"Keep at least {MIN_EXPERTS} experts per layer.")
-    if keep < MIN_PER_TOPK * top_k:
-        raise MoeError(f"Keep at least {MIN_PER_TOPK} times the experts used per token ({MIN_PER_TOPK * top_k}).")
+    if keep % lim["step"]:
+        raise MoeError(f"The number of experts to keep must be a multiple of {lim['step']}.")
+    if keep < lim["min_experts"]:
+        raise MoeError(f"Keep at least {lim['min_experts']} experts per layer.")
+    if keep < lim["min_per_topk"] * top_k:
+        raise MoeError(f"Keep at least {lim['min_per_topk']} times the experts used per token ({lim['min_per_topk'] * top_k}).")
     if keep < experts * stage_floor:
-        raise MoeError(f"Remove at most {round(MAX_REMOVED * 100)} % of the experts in one stage; cut again from the result for more.")
+        raise MoeError(f"Remove at most {round(lim['max_removed'] * 100)} % of the experts in one stage; cut again from the result for more.")
 
 
 def check_passes(cfg: dict, passes: int) -> None:
@@ -432,6 +458,198 @@ def fix_config_inkling(cfg: dict, passes: int | None = None, top_k: int | None =
         del new["mtp_config"]
         if notes is not None:
             notes.append("The speculative-decoding (multi-token) head was removed: its target layers no longer exist after this change.")
+    return new
+
+
+# ------------------------------------------------------------------------------------------------------------------ Qwen4-35B-A3B
+
+def is_qwen4(cfg: dict) -> bool:
+    return arch_of(cfg) == QWEN4
+
+
+def qwen4_layer_of(name: str):
+    """(layer index, rest) of a text decoder tensor "model.language_model.layers.N.rest", else None"""
+    m = QWEN4_LAYER.match(name)
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def qwen4_layer_types(cfg: dict) -> list[str]:
+    """"linear_attention" / "full_attention" per layer. config.json writes "full_attention" but transformers 5.26 rewrites it to "indexed_attention" when it saves, so both
+    spellings are read as full attention; the strings of the file are what a cut writes back (see fix_config_qwen4)"""
+    tc = text_cfg(cfg)
+    n = int(tc["num_hidden_layers"])
+    lt = tc.get("layer_types")
+    if isinstance(lt, list) and len(lt) == n:
+        return ["full_attention" if str(t) in ("full_attention", "indexed_attention") else str(t) for t in lt]
+    interval = tc.get("full_attention_interval") or 4
+    return ["linear_attention" if (i + 1) % int(interval) else "full_attention" for i in range(n)]
+
+
+def qwen4_ple_layers(cfg: dict) -> list[int]:
+    """0-based layers with the n-gram table: ple_layer_ids counts layers FROM 1 (the real [2] is layer 1, the second layer)"""
+    ids = text_cfg(cfg).get("ple_layer_ids") or []
+    return sorted(int(i) - 1 for i in ids)
+
+
+def qwen4_norm_topk(cfg: dict) -> bool:
+    """the router renormalises the chosen weights (transformers' class default is True and config.json omits the key). Expert pruning is exact for the tokens whose chosen experts
+    all survive only then; a config that sets it to false loses that claim."""
+    return text_cfg(cfg).get("norm_topk_prob", True) is not False
+
+
+def check_qwen4_config(cfg: dict) -> None:
+    """MoeError unless the config has the structure the cut code relies on"""
+    tc = text_cfg(cfg)
+    n = tc.get("num_hidden_layers")
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise MoeError("The model's config.json has no usable num_hidden_layers.")
+    for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size", "hc_count"):
+        v = tc.get(key)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+            raise MoeError(f"config.json has no usable {key}.")
+    if tc["num_experts_per_tok"] > tc["num_experts"]:
+        raise MoeError("config.json says more experts are used per token than the model has.")
+    lt = tc.get("layer_types")
+    if isinstance(lt, list) and len(lt) != n:
+        raise MoeError(f"config.json lists {len(lt)} layer types for {n} layers.")
+    types = qwen4_layer_types(cfg)
+    if not set(types) <= {"linear_attention", "full_attention"}:
+        raise MoeError("config.json names a layer type this program does not know.")
+    ple = tc.get("ple_layer_ids") or []
+    if not isinstance(ple, list) or any(not isinstance(i, int) or isinstance(i, bool) or not 1 <= i <= n for i in ple):
+        raise MoeError(f"ple_layer_ids must list layer numbers counted from 1, between 1 and {n}.")
+    if any(types[i - 1] != "linear_attention" for i in ple):
+        raise MoeError("The n-gram table sits on a layer that is not a linear-attention layer; the program does not know that layout.")
+
+
+def _classify_qwen4(name: str) -> tuple:
+    """Roles of Qwen4 tensors: embed, output, attn, router, experts (fused, expert on axis 0), expert_shared (shared expert + its gate), hc (hyper-connections), ple (the n-gram
+    layer's projections, norms, constants), ple_table (the 128 shards of the hashed n-gram table), vision, mtp (everything under mtp.*, its experts too), other."""
+    if name.startswith("mtp."):
+        return None, "mtp", None
+    if name.startswith("model.visual.") or ".visual." in name:
+        return None, "vision", None
+    lr = qwen4_layer_of(name)
+    if lr is None:
+        if name.startswith("model.language_model.hyper_connection_mixer."):
+            return None, "hc", None
+        if name.endswith("embed_tokens.weight"):
+            return None, "embed", None
+        if name.startswith("lm_head"):
+            return None, "output", None
+        return None, "other", None
+    layer, rest = lr
+    if rest.startswith("mlp.experts."):
+        return (layer, "experts", None) if rest in ("mlp.experts.gate_up_proj", "mlp.experts.down_proj") else (layer, "other", None)
+    if rest == "mlp.gate.weight":
+        return layer, "router", None
+    if rest.startswith("mlp.shared_expert"):
+        return layer, "expert_shared", None
+    if rest.startswith("ple."):
+        return layer, "ple_table" if ".ngram_embedding." in rest else "ple", None
+    if "hyper_connection" in rest:
+        return layer, "hc", None
+    if rest.startswith(("self_attn.", "linear_attn.")):
+        return layer, "attn", None
+    return layer, "other", None
+
+
+def group_params_qwen4(cfg: dict, tensors: dict, n_layers: int) -> dict:
+    """tensors: {name: (dtype, shape)} of a Qwen4 folder. Same keys as `reshape.group_params` plus "ple" (the hashed n-gram table, 20.5 B parameters: NOT part of any layer),
+    "experts" and "dense" per layer, "expert_total", "router" and "hc". layers[i] counts the layer's dense tensors, its PLE projections and its experts; the table has its own key.
+    MTP and vision are counted whole (the MTP layer's own 256 experts are inside "mtp")."""
+    layers, experts, dense = [0] * n_layers, [0] * n_layers, [0] * n_layers
+    g = {"embed": 0, "lm_head": 0, "vision": 0, "mtp": 0, "other": 0, "ple": 0}
+    router = hc = 0
+    for name, (dtype, shape) in tensors.items():
+        n = numel(shape)
+        layer, role, _ = _classify_qwen4(name)
+        if role == "mtp":
+            g["mtp"] += n
+        elif role == "vision":
+            g["vision"] += n
+        elif role == "ple_table":
+            g["ple"] += n
+        elif layer is not None:
+            if layer >= n_layers:
+                raise MoeError(f"The weights contain layer {layer} but config.json says the model has {n_layers} layers.")
+            layers[layer] += n
+            if role == "experts":
+                experts[layer] += n
+            else:
+                dense[layer] += n
+                if role == "router":
+                    router += n
+                if role == "hc":
+                    hc += n
+        elif role == "embed":
+            g["embed"] += n
+        elif role == "output":
+            g["lm_head"] += n
+        else:
+            g["other"] += n
+            if role == "hc":
+                hc += n
+    total = sum(layers) + sum(g.values())
+    return {"layers": layers, **g, "total": total, "bytes_per_param": 2.0, "experts": experts, "dense": dense, "expert_total": sum(experts),
+            "packed": [None] * n_layers, "loop": 0, "router": router, "hc": hc}
+
+
+def qwen4_size_table(groups: dict, cfg: dict, counts: list[int] | None = None) -> list[dict]:
+    """parameters and bytes for each kept-expert count (every layer keeps the same number; the MTP layer is kept whole, decision D5). The checkpoint is BF16, so the bytes are 2 per parameter."""
+    e0 = experts_of(cfg)
+    rows = []
+    for n in counts if counts is not None else [e0] + expert_counts_allowed(e0, top_k_of(cfg), arch=QWEN4):
+        removed = (groups["expert_total"] + groups.get("router", 0)) * (e0 - n) // e0
+        params = groups["total"] - removed
+        rows.append({"experts": n, "params": params, "packed_bytes": params * 2, "bf16_bytes": params * 2})
+    return rows
+
+
+def describe_qwen4(cfg: dict, groups: dict, tensors: dict, source_bytes: int = 0) -> dict:
+    """The "moe" block of the inspect result for Qwen4 (see docs/QWEN4_MOE.md). `groups` comes from `group_params_qwen4`. The keys of the Inkling block are all present (so every reader of
+    that block keeps working); the Qwen4 facts are added: fused_experts, family, ple_params, ple_layers, hc_count, shared_gate, exact_prune."""
+    tc = text_cfg(cfg)
+    e, k = experts_of(cfg), top_k_of(cfg)
+    types = qwen4_layer_types(cfg)
+    n = int(tc["num_hidden_layers"])
+    interval = int(tc.get("full_attention_interval") or 4)
+    dense_text = groups["total"] - groups["expert_total"] - groups["ple"] - groups["vision"] - groups["mtp"]
+    has_shared = any(_classify_qwen4(nm)[1] == "expert_shared" for nm in tensors)
+    return {"arch": QWEN4, "family": "qwen4", "experts": e, "top_k": k, "expert_inter": int(tc.get(LAYOUTS[QWEN4]["inter_key"], 0)), "shared": 1 if has_shared else 0,
+            "router_scoring": LAYOUTS[QWEN4]["scoring"], "router_bias": False, "blocks": n // interval if n % interval == 0 else 0, "block_size": interval, "core": [0, 0],
+            "passes": 1, "varloop": False, "visits": n, "global_layers": [i for i, t in enumerate(types) if t == "full_attention"],
+            "expert_params": groups["expert_total"], "dense_params": dense_text, "active_params": active_params(groups, cfg), "packed": {}, "packed_bytes": int(source_bytes),
+            "bf16_bytes": groups["total"] * 2,
+            "mtp": {"file": None, "inline": True, "layers": int(tc.get("mtp_num_hidden_layers") or 0), "params": groups["mtp"], "targets": []},
+            "cuts": {"experts": True, "top_k": True, "passes": False, "blocks": False, "expert_width": False, "shared_width": False, "drop_ple": False, "vocab": False,
+                     "not_yet": ["blocks", "expert_width", "shared_width", "drop_ple", "grow"]},
+            "status": LAYOUTS[QWEN4]["status"], "sizes": qwen4_size_table(groups, cfg),
+            "fused_experts": True, "ple_params": groups["ple"], "ple_layers": qwen4_ple_layers(cfg), "hc_count": int(tc["hc_count"]), "shared_gate": True,
+            "exact_prune": qwen4_norm_topk(cfg), "vision_params": groups["vision"], "mtp_params": groups["mtp"]}
+
+
+def fix_config_qwen4(cfg: dict, top_k: int | None = None, experts: int | None = None, notes: list | None = None) -> dict:
+    """Deep copy of config.json with the changed fields of an expert cut: `text_config.num_experts` and/or `num_experts_per_tok`. Everything else stays as it was, byte for byte after
+    json: the layer_types strings ("full_attention", never the "indexed_attention" that transformers writes), `ple_layer_ids` (the layers are not touched), the `mtp` block (the
+    MTP layer keeps its own experts and is not healed, decision D5), vision_config and the top-level keys. Depth, width and PLE cuts are not built yet and are refused."""
+    check_qwen4_config(cfg)
+    new = copy.deepcopy(cfg)
+    tc = text_cfg(new)
+    k_new = tc["num_experts_per_tok"] if top_k is None else int(top_k)
+    if top_k is not None and top_k != top_k_of(cfg):
+        if top_k < 1 or top_k > experts_of(cfg):
+            raise MoeError(f"Experts per token must be between 1 and {experts_of(cfg)}.")
+        if top_k > 4 * top_k_of(cfg):
+            raise MoeError(f"Experts per token above {4 * top_k_of(cfg)} is not offered.")
+        tc["num_experts_per_tok"] = int(top_k)
+        if notes is not None:
+            notes.append("config.json: num_experts_per_tok was changed; the model was not trained for it.")
+    if experts is not None:
+        check_experts_kept(experts_of(cfg), k_new, experts, arch=QWEN4)
+        tc["num_experts"] = int(experts)
+        if notes is not None:
+            notes.append("config.json: num_experts was changed; the speculative-decoding (MTP) layer keeps its own 256 experts and was not healed.")
     return new
 
 

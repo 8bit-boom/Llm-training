@@ -2,7 +2,7 @@
 
 `unsloth` must be imported before transformers / trl / peft, so `prepare()` is the first thing a training job calls."""
 from . import protocol
-from .families import QWEN_TARGETS, family
+from .families import QWEN_TARGETS, family, tokenizer_dir
 
 _unsloth = None
 
@@ -155,7 +155,7 @@ def load_hf(cfg: dict):
         raise RuntimeError("Full fine-tuning needs a graphics card with bf16 (RTX 30 series or newer). Use LoRA on this card.")
     repo = cfg.get("init_model") or cfg["model"]["repo"]
     protocol.progress("load", 0.05, "Loading the model")
-    tokenizer = AutoTokenizer.from_pretrained(repo)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir(repo))
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     kwargs = {}
@@ -224,7 +224,7 @@ def load_inkling(cfg: dict):
     h = cfg["hyper"]
     repo = cfg.get("init_model") or cfg["model"]["repo"]
     protocol.progress("load", 0.05, "Loading the model (the experts stay packed)")
-    tokenizer = AutoTokenizer.from_pretrained(repo)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir(repo))
     model = inkling_load.load_packed(repo)
     for p in model.parameters():
         p.requires_grad_(False)

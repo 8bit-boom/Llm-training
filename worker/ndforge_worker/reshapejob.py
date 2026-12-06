@@ -13,13 +13,14 @@ import time
 from pathlib import Path
 
 from . import fsutil, generaltext, moe_layout, protocol, reshape, reshape_width, safetensors_io, slice_io, speed, vision
-from .families import family
+from .families import family, tokenizer_dir
 from .reshape import ReshapeError
 
 # copied byte for byte from the source folder when present (the weights and the index are written, never copied)
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "added_tokens.json", "tokenizer.model",
                    "chat_template.jinja", "chat_template.json", "generation_config.json")
 SIDE_FILES = tuple(dict.fromkeys(TOKENIZER_FILES + vision.PROCESSOR_FILES))
+SIDE_DIRS = ("tokenizer-compat",)       # Qwen4 keeps a standard fast tokenizer here (its root tokenizer needs remote code); copied with its files, or the cut model loses it
 DOWNLOAD_PATTERNS = ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.model", "*.tiktoken", "README*", "LICENSE*"]
 
 
@@ -34,6 +35,10 @@ def _hub_tensors(repo: str) -> dict:
     """{name: (dtype, shape)} from the headers on the Hub (nothing is downloaded)."""
     from huggingface_hub import HfApi
     return safetensors_io.tensors_from_hub_metadata(HfApi().get_safetensors_metadata(repo))
+
+
+QWEN4_CUT_NOT_YET = ("Cutting Qwen4-35B-A3B is not available in this version of the program yet: the model can be looked at (inspect), but removing experts is added with the measuring "
+                     "step. Cutting whole layers, thinning the layers, the n-gram table and growing are not available for it yet either.")
 
 
 def check_period(cfg: dict, types: list) -> int:
@@ -87,6 +92,8 @@ def inspect_model(repo: str, divisor: int = reshape_width.FFN_DIVISOR) -> dict:
             source_bytes = sum(reshape_numel(s) * safetensors_io.DTYPE_BYTES.get(d, 2) for d, s in tensors.values())
         if moe_layout.is_inkling(cfg):
             return _inspect_inkling(cfg, tensors, n, mt, local, source_bytes, divisor)
+        if moe_layout.is_qwen4(cfg):
+            return _inspect_qwen4(cfg, tensors, n, mt, local, source_bytes)
         types = reshape.layer_types_of(tc)
         period = check_period(cfg, types)
         groups = reshape.group_params(tensors, n)
@@ -114,6 +121,23 @@ def _inspect_inkling(cfg: dict, tensors: dict, n: int, mt: str, local: bool, sou
             "mtp_params": groups["mtp"], "other_params": groups["other"], "total_params": groups["total"], "bytes_per_param": groups["bytes_per_param"],
             "has_vision": groups["vision"] > 0 or cfg.get("vision_config") is not None, "tied": groups["lm_head"] == 0, "source_bytes": source_bytes, "local": local,
             "width_dims": None, "width_supported": False, "width_why": why, "width_choices": None, "moe": moe_layout.describe(cfg, groups, tensors, source_bytes)}
+
+
+def _inspect_qwen4(cfg: dict, tensors: dict, n: int, mt: str, local: bool, source_bytes: int) -> dict:
+    """inspect result of a Qwen4-35B-A3B folder or repo: the usual keys plus "moe" (moe_layout.describe_qwen4). The hashed n-gram table (20.5 B) is not a layer: it is counted in
+    other_params, and moe.ple_params says how much it is."""
+    moe_layout.check_qwen4_config(cfg)
+    types = moe_layout.qwen4_layer_types(cfg)
+    interval = int(reshape.text_config(cfg).get("full_attention_interval") or 4)
+    if reshape.pattern_period(types) not in (interval, n):
+        raise ReshapeError("The attention pattern of this model does not repeat every full_attention_interval layers.")
+    groups = moe_layout.group_params_qwen4(cfg, tensors, n)
+    why = "Thinning the layers' width does not apply to a mixture of experts; remove experts instead."
+    return {"model_type": mt, "supported": True, "why": None, "layers": n, "layer_types": types, "period": interval, "blocks": n // interval if n % interval == 0 else 0,
+            "layer_params": groups["layers"], "embed_params": groups["embed"], "lm_head_params": groups["lm_head"], "vision_params": groups["vision"],
+            "mtp_params": groups["mtp"], "other_params": groups["other"] + groups["ple"], "total_params": groups["total"], "bytes_per_param": groups["bytes_per_param"],
+            "has_vision": groups["vision"] > 0 or cfg.get("vision_config") is not None, "tied": groups["lm_head"] == 0, "source_bytes": source_bytes, "local": local,
+            "width_dims": None, "width_supported": False, "width_why": why, "width_choices": None, "moe": moe_layout.describe_qwen4(cfg, groups, tensors, source_bytes)}
 
 
 def reshape_numel(shape) -> int:
@@ -539,7 +563,7 @@ def _score(src_dir: Path, cfg: dict, period: int):
     est = sum(r.nbytes for r in safetensors_io.list_tensors(src_dir).values())
     mode = _choose_load(cfg.get("load", "auto"), est)
     protocol.progress("calibrate", 0.0, "Preparing the measuring text")
-    tok = AutoTokenizer.from_pretrained(str(src_dir))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(src_dir)))
     with protocol.timed("calibrate"):
         batches = _calibration(tok, cfg.get("calibration") or {}, (cfg.get("source") or {}).get("family", "generic"))
     protocol.log(f"Measuring on {len(batches)} batches ({sum(int(b['attention_mask'].sum()) for b in batches):,} tokens), model loaded as {mode}.")
@@ -715,7 +739,7 @@ def _recon_refs(cfg: dict, src_dir: Path, tensors: dict, types: list, dims: dict
         used = max(1, min(n_head - 1, round(n_head * rkey["share"]))) if rkey and n_head > 1 else 0
         r_samples, r_len = rr.DEFAULT_SAMPLES, rr.DEFAULT_LEN
         protocol.progress("recon", 0.0, "Preparing the text for the refit")
-        batches = _calibration(AutoTokenizer.from_pretrained(str(src_dir)), {**calibration, "samples": r_samples, "max_len": r_len}, fam, tail=True, head=n_head, skip_reasoning=used)
+        batches = _calibration(AutoTokenizer.from_pretrained(tokenizer_dir(str(src_dir))), {**calibration, "samples": r_samples, "max_len": r_len}, fam, tail=True, head=n_head, skip_reasoning=used)
         protocol.progress("recon", 0.0, f"Loading the model ({mode})")
         model = _load(src_dir, mode)
         layers = _find_layers(model, n_layers)
@@ -927,7 +951,7 @@ def _measure_and_save(cfg: dict, src_dir: Path, period: int, config: dict, dims:
     est = sum(r.nbytes for r in safetensors_io.list_tensors(src_dir).values())
     mode = _choose_load(cfg.get("load", "auto"), est)
     protocol.progress("calibrate", 0.0, "Preparing the measuring text")
-    tok = AutoTokenizer.from_pretrained(str(src_dir))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(src_dir)))
     with protocol.timed("calibrate"):
         batches = _calibration(tok, calib, (cfg.get("source") or {}).get("family", "generic"))
     n_tokens = sum(int(b["attention_mask"].sum()) for b in batches)
@@ -972,7 +996,7 @@ def _loss(folder, cfg: dict, mode: str):
     from transformers import AutoTokenizer
     est = sum(r.nbytes for r in safetensors_io.list_tensors(folder).values())
     mode = _choose_load(mode, est)
-    tok = AutoTokenizer.from_pretrained(str(folder))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(folder)))
     with protocol.timed("calibrate"):
         batches = _calibration(tok, cfg.get("calibration") or {}, (cfg.get("source") or {}).get("family", "generic"))
     model = _load(folder, mode)
@@ -1010,6 +1034,13 @@ def _copy_side_files(src_dir: Path, out: Path) -> list:
     for name in dict.fromkeys(names):
         shutil.copy2(src_dir / name, out / name)
         copied.append(name)
+    for d in SIDE_DIRS:
+        if (src_dir / d).is_dir():
+            for f in sorted(p for p in (src_dir / d).rglob("*") if p.is_file()):
+                rel = f.relative_to(src_dir)
+                (out / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, out / rel)
+                copied.append(rel.as_posix())
     return copied
 
 
@@ -1067,6 +1098,8 @@ def run(cfg: dict) -> int:
     if moe_layout.is_inkling(config):
         from . import moejob
         return moejob.run(cfg, src_dir, config)
+    if moe_layout.is_qwen4(config):
+        raise ReshapeError(QWEN4_CUT_NOT_YET)
     tc = reshape.text_config(config)
     n_layers = int(tc["num_hidden_layers"])
     tensors = safetensors_io.list_tensors(src_dir)

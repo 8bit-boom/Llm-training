@@ -15,12 +15,14 @@ from .safetensors_io import DTYPE_BYTES, OutTensor, TensorRef
 
 SUPPORTED_TYPES = {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text", "llama", "mistral", "qwen2", "qwen3", "qwen3_moe"}
 PACKED_OK = {"inkling2_loop"}          # mixture-of-experts models whose packed expert format is cut byte for byte (moe_layout.py), so a quantization_config is fine
+MOE_NATIVE = {"qwen4_moe"}             # mixtures of experts with their own cut code (moe_layout.py, moejob.py): plain 16-bit weights, so a quantization_config is refused
 REFUSED = {"gemma4": "Gemma 4 stores per-layer inputs for all layers in one table and shares attention memory between its last layers; "
                      "cutting or copying layers is not supported for it yet."}
 LAYER_PREFIXES = ("model.language_model.layers.", "model.layers.", "language_model.model.layers.")
 LAYER_KEY = re.compile(r"^(model\.language_model\.layers\.|model\.layers\.|language_model\.model\.layers\.)(\d+)\.(.+)$")
 ZERO_SUFFIXES = ("linear_attn.out_proj.weight", "self_attn.o_proj.weight", "self_attn.o_proj.bias", "mlp.down_proj.weight", "mlp.down_proj.bias")
 INDEX_LIST_KEYS = ("mlp_only_layers",)          # lists of layer indices (remapped)
+ONE_BASED_LIST_KEYS = ("ple_layer_ids",)        # lists of layer numbers counted FROM 1 (Qwen4: [2] is the second layer); remapped like INDEX_LIST_KEYS, shifted by one
 INT_INDEX_KEYS = ("max_window_layers",)         # an index boundary (clamped; refused if it would change meaning, see fix_config)
 
 _ANY_LAYERS = re.compile(r"(^|\.)layers\.(\d+)\.")
@@ -56,7 +58,9 @@ def check_supported(cfg: dict) -> None:
     mt = model_type(cfg)
     if mt == "inkling2":
         raise ReshapeError("Inkling 2 Small (310 GB) is not supported; only Inkling-2-Mini can be reshaped.")
-    if mt not in SUPPORTED_TYPES and mt not in PACKED_OK:
+    if mt == "qwen4_exp":
+        raise ReshapeError("This is the internal preview of the Qwen4 code (qwen4_exp), not the released model; use Qwen/Qwen4-35B-A3B.")
+    if mt not in SUPPORTED_TYPES and mt not in PACKED_OK and mt not in MOE_NATIVE:
         raise ReshapeError(UNSUPPORTED_TEXT + (f" (This one is of type {mt!r}.)" if mt else ""))
     if mt in PACKED_OK:
         if cfg.get("auto_map") or tc.get("auto_map"):
@@ -66,7 +70,8 @@ def check_supported(cfg: dict) -> None:
             raise ReshapeError("The model's config.json has no usable num_hidden_layers.")
         return
     if cfg.get("quantization_config") or tc.get("quantization_config"):
-        raise ReshapeError("This model is stored in a compressed (quantized) form. Slim or grow needs the full 16-bit original.")
+        raise ReshapeError("This model is stored in a compressed (quantized) form. Slim or grow needs the full 16-bit original."
+                           + (" For Qwen4 use Qwen/Qwen4-35B-A3B (the 16-bit repository); the FP8 copy is not supported yet." if mt in MOE_NATIVE else ""))
     if cfg.get("auto_map") or tc.get("auto_map"):
         raise ReshapeError("This model needs its own program code to load (trust_remote_code); that is not supported here.")
     n = tc.get("num_hidden_layers")
@@ -113,6 +118,7 @@ def group_params(tensors: dict, n_layers: int) -> dict:
     """tensors: {name: (dtype, shape)}. Counts parameters per group; ReshapeError for a layer index >= n_layers or an unknown "*.layers.N." prefix."""
     layers = [0] * n_layers
     g = {"embed": 0, "lm_head": 0, "vision": 0, "mtp": 0, "other": 0}
+    ple = 0                    # the hashed n-gram table of a per-layer-embedding layer (Qwen4: 20.5 B parameters on layer 1): not part of any layer's size; the key "ple" exists only when there is one
     by_dtype: dict[str, int] = {}
     for name, (dtype, shape) in tensors.items():
         n = 1
@@ -129,6 +135,9 @@ def group_params(tensors: dict, n_layers: int) -> dict:
         if sp is not None:
             if sp[1] >= n_layers:
                 raise ReshapeError(f"The weights contain layer {sp[1]} but config.json says the model has {n_layers} layers.")
+            if ".ple_embedding.ngram_embedding." in sp[2]:
+                ple += n
+                continue
             layers[sp[1]] += n
         elif _ANY_LAYERS.search(name):
             raise ReshapeError(f"Unknown layer naming in the weights: {name!r}. This model's layout is not supported.")
@@ -138,6 +147,8 @@ def group_params(tensors: dict, n_layers: int) -> dict:
             g["lm_head"] += n
         else:
             g["other"] += n
+    if ple:
+        g["ple"] = ple
     total = sum(layers) + sum(g.values())
     dominant = max(by_dtype, key=lambda d: by_dtype[d]) if by_dtype else "BF16"
     return {"layers": layers, **g, "total": total, "bytes_per_param": float(DTYPE_BYTES.get(dominant, 2))}
@@ -149,7 +160,7 @@ def breakdown(groups: dict, src=None, before: dict | None = None) -> dict:
     The parts add up to `total`, which is `params_after(groups, src)`."""
     layers = groups["layers"]
     parts = {"text_layers": sum(layers) if src is None else sum(layers[s] for s in src), "embeddings": groups["embed"], "output": groups["lm_head"], "vision": groups["vision"],
-             "mtp": groups["mtp"], "other": groups["other"]}
+             "mtp": groups["mtp"], "other": groups["other"], **({"ple": groups["ple"]} if groups.get("ple") else {})}
     return {**parts, "total": sum(parts.values()), "mtp_removed": max(0, before["mtp"] - groups["mtp"]) if before else 0}
 
 
@@ -306,7 +317,8 @@ def check_pattern(types_before: list[str], src: list[int], period: int) -> None:
 
 def fix_config(cfg: dict, src: list[int], notes: list | None = None) -> dict:
     """Deep copy of config.json for the new layer list. In text_config: num_hidden_layers = len(src); layer_types remapped (only if present before);
-    full_attention_interval kept (check_pattern guarantees consistency); INDEX_LIST_KEYS remapped; INT_INDEX_KEYS clamped or refused;
+    full_attention_interval kept (check_pattern guarantees consistency); layer_types keeps the strings of the file ("full_attention" stays, whatever transformers would write);
+    INDEX_LIST_KEYS remapped; ONE_BASED_LIST_KEYS (ple_layer_ids) remapped and shifted back to counting from 1; INT_INDEX_KEYS clamped or refused;
     any OTHER list in text_config whose length equals the old layer count is remapped like layer_types (and a line is appended to `notes`).
     vision_config, mtp_num_hidden_layers and top-level keys stay untouched."""
     new = copy.deepcopy(cfg)
@@ -315,13 +327,17 @@ def fix_config(cfg: dict, src: list[int], notes: list | None = None) -> dict:
     for s in src:
         if not 0 <= s < old_n:
             raise ReshapeError(f"Layer {s} does not exist.")
-    handled = {"num_hidden_layers", *INDEX_LIST_KEYS, *INT_INDEX_KEYS, "layer_types"}
+    handled = {"num_hidden_layers", *INDEX_LIST_KEYS, *ONE_BASED_LIST_KEYS, *INT_INDEX_KEYS, "layer_types"}
     if isinstance(tc.get("layer_types"), list):
         tc["layer_types"] = [tc["layer_types"][s] for s in src]
     for key in INDEX_LIST_KEYS:
         if isinstance(tc.get(key), list):
             keep = set(tc[key])
             tc[key] = [j for j, s in enumerate(src) if s in keep]
+    for key in ONE_BASED_LIST_KEYS:
+        if isinstance(tc.get(key), list):
+            keep = {int(i) - 1 for i in tc[key]}
+            tc[key] = [j + 1 for j, s in enumerate(src) if s in keep]
     for key in INT_INDEX_KEYS:
         v = tc.get(key)
         if isinstance(v, int) and not isinstance(v, bool):
