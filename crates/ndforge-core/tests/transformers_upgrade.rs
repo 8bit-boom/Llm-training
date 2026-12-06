@@ -241,3 +241,38 @@ fn the_plan_shows_what_will_be_done_and_the_resolver_list_is_read() {
     assert_eq!(guarded_change(&c).unwrap().name, "torch");
     assert!(guarded_change(&c[1..]).is_none());
 }
+
+// ------------------------------------------------------------------------------------------------------------------------- per family (Qwen4 needs 5.26.0, Inkling stays at 5.24.0)
+
+#[test]
+fn each_family_has_its_own_minimum_and_target_and_inklings_never_changes() {
+    assert_eq!((target_spec(), target_spec_for("inkling2")), ("transformers>=5.24.0,<6".to_string(), "transformers>=5.24.0,<6".to_string()));
+    assert_eq!((min_for("qwen4"), target_spec_for("qwen4").as_str()), ("5.26.0", "transformers>=5.26.0,<6"));
+    assert!(check_family("qwen4").is_ok() && check_family("inkling2").is_ok());
+    for f in ["", "qwen3_5", "gemma4", "Qwen4", "nope"] {
+        assert!(check_family(f).unwrap_err().0.contains("no software minimum"), "{f}");
+    }
+}
+
+#[test]
+fn the_plan_for_qwen4_is_needed_at_5_24_and_names_its_own_target() {
+    let f = Fake::new("5.24.1");
+    let ink = plan_view_for(&f.u, "inkling2");
+    let q = plan_view_for(&f.u, "qwen4");
+    assert_eq!((ink["needed"].as_bool(), q["needed"].as_bool()), (Some(false), Some(true)), "5.24.1 is enough for Inkling and not for Qwen4");
+    assert_eq!((ink["family"].as_str(), q["family"].as_str()), (Some("inkling2"), Some("qwen4")));
+    assert!(q["will_do"].to_string().contains("transformers>=5.26.0,<6"), "{q}");
+    assert_eq!(plan_view(&f.u)["needed"], ink["needed"], "the old command still means Inkling");
+}
+
+#[test]
+fn an_install_that_stays_below_the_family_minimum_is_put_back() {
+    // the stand-in always installs 5.24.1; for Qwen4 that is still too old, so the check after the install fails and the old version comes back
+    let f = Fake::new("5.17.0");
+    let r = run_upgrade_for(&f.u, "qwen4", true, &idle, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["text"].as_str().unwrap().contains("older than 5.26.0"), "{r}");
+    assert_eq!(f.version(), "5.17.0");
+    assert!(f.log().iter().filter(|l| l.starts_with("pip install") && l.contains("transformers>=")).all(|l| l.contains("transformers>=5.26.0,<6")));
+    assert!(run_upgrade_for(&f.u, "nope", true, &idle, &AtomicBool::new(false), &mut |_| {}).is_err());
+}

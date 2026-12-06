@@ -290,7 +290,7 @@ impl AppModel {
     }
 
     // ------------------------------------------------------------------ step 3: training
-    /// Everything the Train page shows: the seven models with fit marks for this card, the newest saved data version, the runs.
+    /// Everything the Train page shows: the eight models with fit marks for this card, the newest saved data version, the runs.
     pub fn train_state(&self, server: Option<&str>) -> Result<Value> {
         let p = self.project_ref()?;
         let gpus = crate::envmgr::gpu::detect_gpus_cached();
@@ -503,7 +503,7 @@ impl AppModel {
         use crate::reshape::moe_compat as mc;
         let m = find(model_id).ok_or_else(|| Error::new("That model is not in the list any more."))?;
         let have = Self::moe_have(&m.family);
-        let repo = if check_repo && m.family == "inkling2" { Some(mc::fetch_repo_state()?) } else { None };
+        let repo = if check_repo && mc::mins_of(&m.family).is_some() { Some(mc::fetch_repo_state_for(&m.family)?) } else { None };
         // the Ollama servers of the Export step, asked for their version (a few seconds at most, in parallel; no answer = "not checked")
         let ollama = (m.family == "inkling2").then(|| mc::probe_ollama(&Settings::load().ollama_servers.iter().map(|o| (o.name.clone(), o.url.clone())).collect::<Vec<_>>()));
         Ok(mc::report_with_ollama(&m.family, &have, repo.as_ref(), ollama.as_deref()))
@@ -514,7 +514,7 @@ impl AppModel {
         use crate::reshape::moe_compat as mc;
         let mut have = mc::Have::default();
         let py = crate::envmgr::python_path(&crate::envmgr::env_dir());
-        if family == "inkling2" && py.is_file() {
+        if crate::reshape::moe_compat::mins_of(family).is_some() && py.is_file() {
             let job = json!({"job": "hello"});
             if let Ok(r) = crate::envmgr::jobs::run_job(&py, &crate::envmgr::worker_dir(), &job, &AtomicBool::new(false), &mut |_| {}) {
                 have.transformers = r["packages"]["transformers"].as_str().map(String::from);

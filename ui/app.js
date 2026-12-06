@@ -1862,7 +1862,7 @@ async function fixDo(act) {
       if (rs.hl && rs.hl.name) await rsLoadHeal(rs.hl.name);
       if (healUseSafer()) { render(); rsHealEstimate(); } else render();
     } else if (act === "repair") { await go("setup"); startEnv("env_install", { unsloth: !env.noUnsloth }); }
-    else if (act === "tf_upgrade") await tfAsk("upgrade");
+    else if (act === "tf_upgrade") await tfAsk("upgrade", tfFamily());
   } catch (e) { alert(String(e)); }
 }
 const LC_WHY = { all: "It is needed to make GGUF files with llama.cpp (the importance matrix, the mixed sizes).", imatrix: "It is needed to measure an importance matrix.", perplexity: "Compare quants needs its llama-perplexity program.", merge: "Merging matrices needs its llama-imatrix program." };
@@ -4612,6 +4612,7 @@ function renderReshape() {
       <td>${m.summary ? `<button class="link" data-rsshow="${esc(m.name)}">Show</button> ` : ""}<button class="link" data-rsdelete="${esc(m.name)}" ${rs.running || rs.testing ? "disabled" : ""}>Delete</button></td></tr>`).join("")}</table></div>` : "";
   const toAuto = `<div class="card wide"><p style="margin:0">Want it all in one click? <button class="link" id="rs-open-auto">Open Auto</button> <span class="dim small">(measures, cuts, heals, checks and exports, one step after the other)</span></p></div>`;
   if (moeOn()) return head + msg + intro + toAuto + pick + moeCard(st) + moeMake(st) + healSection() + result + list + rsxCard(st);
+  if (q4On()) return head + msg + intro + pick + q4Card(st) + result + list;
   return head + msg + intro + toAuto + pick + size + tryCard() + make + healSection() + result + list + rsxCard(st);
 }
 
@@ -5503,8 +5504,12 @@ init();
 // without measuring: loop passes and experts per token (config only). Removing experts follows the measuring (moe_measure).
 function moeOn() { const i = rs.options && rs.options.inspect; return !!(i && i.supported && i.moe && i.moe.arch === "inkling2_loop"); }
 
+// Qwen4-35B-A3B (docs/QWEN4_MOE.md): the same software check as Inkling's, its own facts, and a plain list of what is not available yet. The cut itself arrives with the measuring step.
+function q4On() { const i = rs.options && rs.options.inspect; return !!(i && i.supported && i.moe && i.moe.arch === "qwen4_moe"); }
+function tfFamily() { return q4On() ? "qwen4" : null; }
+
 async function moeLoad(withRepo) {
-  if (!moeOn() || !rs.model) return;
+  if ((!moeOn() && !q4On()) || !rs.model) return;
   if (moe.model !== rs.model) { moe.compat = null; moe.repo = null; moe.model = rs.model; moe.passes = ""; moe.topK = ""; moe.experts = ""; }
   moe.loading = true; moe.err = null; if (onReshape()) render();
   try { const r = await invoke("moe_compat", { model: rs.model, checkRepo: !!withRepo }); moe.compat = r; if (r.repo) moe.repo = r.repo; } catch (e) { moe.err = String(e); }
@@ -5580,6 +5585,25 @@ function moeCompatHtml() {
     ${f.fix ? `<div class="small">${esc(f.fix)}</div>` : ""}${f.command ? `<div class="small"><code>${esc(f.command)}</code>${f.rollback ? ` <span class="dim">to go back: <code>${esc(f.rollback)}</code></span>` : ""}</div>` : ""}${tfButtons(f)}${viButtons(f)}</li>`).join("");
   const repo = moe.repo ? `<p class="${moe.repo.changed ? "warn" : "dim"} small">${esc(moe.repo.message)}</p>` : "";
   return `<div class="pf ${c.summary ? "pf-bad" : ""}"><div class="small dim">Software this model needs</div><ul>${rows}</ul>${c.summary ? `<div class="warn">${esc(c.summary)}</div>` : ""}${rwHtml()}</div>${repo}`;
+}
+
+function q4Card(st) {
+  const ins = rs.options.inspect, m = ins.moe, gb = (x) => (x / 1e9).toFixed(1);
+  if (moe.q4help == null && !moe.q4helpLoading) { moe.q4helpLoading = true; invoke("help", { key: "qwen4" }).then((h) => { moe.q4help = h; }).catch(() => { moe.q4help = ""; }).finally(() => { moe.q4helpLoading = false; if (onReshape()) render(); }); }
+  return `<div class="card wide" id="q4-card"><h2>2 · What to change <span class="dim small">(Qwen4 mixture of experts)</span></h2>
+    <p>${m.experts} experts in each of ${ins.layers} layers, ${m.top_k} used per token, ${m.shared || 1} shared expert. About ${gb(m.active_params)} B parameters work per token of ${gb(ins.total_params)} B in all;
+    ${m.ple_params ? `${gb(m.ple_params)} B of those are one big table of word-group vectors on layer 2 (kept apart, never cut), ` : ""}${m.vision_params ? `${gb(m.vision_params)} B are the image part (copied unchanged), ` : ""}${m.mtp_params ? `${gb(m.mtp_params)} B are the next-token helper layer (kept).` : ""}</p>
+    ${moeCompatHtml()}
+    <div class="row"><button class="secondary" id="moe-check" ${moe.checking || rs.running ? "disabled" : ""}>Check the model's repository for changes</button>
+      <button class="secondary" id="moe-recheck" ${moe.loading ? "disabled" : ""}>Check the software again</button></div>
+    ${moe.err ? `<div class="err">${esc(moe.err)}</div>` : ""}
+    <div class="pf pf-bad" id="q4-notyet"><div class="small dim">Not available yet</div><ul>
+      <li>Removing experts: it arrives with the measuring step, so nothing can be cut here yet. This page only looks at the model today.</li>
+      <li>Cutting whole layers, thinning the layers, trimming the big word-group table, and growing the model.</li>
+      <li>vLLM and Ollama for this model: experimental, hidden until they have been tried on this PC.</li>
+      <li>Trimming the vocabulary: refused for good, because the big table is computed from the vocabulary size.</li></ul>
+      <div class="small dim">Nothing in this version was run on the real 113 GB checkpoint or a graphics card; the numbers above are read from the model's file headers.</div></div>
+    <details id="q4-help"><summary>How Qwen4-35B-A3B is cut</summary>${moe.q4help || `<p class="dim">Loading…</p>`}</details></div>`;
 }
 
 function moeCard(st) {
@@ -5756,11 +5780,12 @@ function renderPyPackages() {
     <p class="dim small">Update installs ${esc(i.target)} into the program's own environment after you confirm what it will do; it keeps PyTorch, and puts the old version back by itself if anything fails. No account or key is needed.</p></div>`;
 }
 
-async function tfAsk(mode) {
+async function tfAsk(mode, family) {
+  tf.family = family || null;
   tf.open = true; tf.mode = mode; tf.stage = "confirm"; tf.plan = null; tf.error = null; tf.result = null; tf.log = []; tf.step = ""; tf.progress = null;
   render();
-  try { tf.plan = await invoke("transformers_upgrade_plan"); } catch (e) { tf.error = String(e); }
-  tf.info = tf.plan || tf.info;
+  try { tf.plan = tf.family ? await invoke("transformers_upgrade_plan_for", { family: tf.family }) : await invoke("transformers_upgrade_plan"); } catch (e) { tf.error = String(e); }
+  if (!tf.family) tf.info = tf.plan || tf.info;
   render();
 }
 
@@ -5769,6 +5794,7 @@ async function tfConfirm() {
   tf.running = true; tf.stage = "running"; tf.error = null; tf.log = []; tf.step = "Starting…"; tf.progress = null; render();
   try {
     if (tf.mode === "back") await invoke("transformers_rollback_start", { confirm: true, version: p.previous });
+    else if (tf.family) await invoke("transformers_upgrade_start_for", { confirm: true, family: tf.family });
     else await invoke("transformers_upgrade_start", { confirm: true });
   } catch (e) { tf.running = false; tf.stage = "result"; tf.error = String(e); render(); }
 }
@@ -5786,7 +5812,7 @@ function onTfEvent(p) {
 // the pages show the new state: the plan (versions), the software check of the Slim page, the setup checklist
 function tfAfter() {
   tfLoad();
-  try { if (moeOn()) moeLoad(false); } catch (_) { /* not on that page */ }
+  try { if (moeOn() || q4On()) moeLoad(false); } catch (_) { /* not on that page */ }
   try { refreshEnv(); } catch (_) { /* a preview */ }
 }
 
@@ -5823,7 +5849,7 @@ function tfDialogHtml() {
 
 function wireTf() {
   const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
-  on("tf-upgrade", () => tfAsk("upgrade"));
+  on("tf-upgrade", () => tfAsk("upgrade", tfFamily()));
   on("tf-update", () => tfAsk("upgrade"));
   on("tf-back", () => tfAsk("back"));
   on("tf-back2", () => tfAsk("back"));
@@ -5911,7 +5937,7 @@ function onViEvent(p) {
 
 // the pages show the new setting: the window's copy of the settings, the software check
 function viAfter() {
-  setState_().then(() => { try { if (moeOn()) moeLoad(false); else render(); } catch (_) { /* not on that page */ } });
+  setState_().then(() => { try { if (moeOn() || q4On()) moeLoad(false); else render(); } catch (_) { /* not on that page */ } });
 }
 
 function viDialogHtml() {

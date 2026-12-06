@@ -1,4 +1,4 @@
-# The seven models ND Lore Forge trains. Repos checked on Hugging Face (2026-11-07, Inkling-2-Mini 2026-11-26): all exist, are not gated and are Apache-2.0.
+# The eight models ND Lore Forge trains. Repos checked on Hugging Face (2026-11-07, Inkling-2-Mini 2026-11-26): all exist, are not gated and are Apache-2.0.
 # vram_*: GB for training at about 2048 tokens, from Unsloth's guides (bf16 LoRA: Qwen3.5 2B 5 / 4B 10 / 9B 22, Qwen3.8 27B over 36 with QLoRA on 24; Gemma 4 E2B 8-10, E4B 17 / 10 with 4-bit);
 # values marked "estimate" are ours. The window shows the peak memory MEASURED on this PC once a run has finished, and prefers it.
 # params_b = parameters in the checkpoint (Gemma 4 "E" sizes count their per-layer embeddings, so E2B is 5.1B and E4B 8.0B on disk).
@@ -95,3 +95,19 @@ vram_lora_gb = 60.0
 vram_qlora_gb = 22.0
 good_for = "A big mixture-of-experts model with images that runs on one 32 GB card when packed. Meant for cutting (fewer experts), healing and growing on the Slim or grow page."
 note = "MoE: 128 experts x 24 layers, middle 12 layers run 3 times; stored in NVFP4/MXFP8 (20 GB). Needs transformers 5.24 or newer, llama.cpp b12611 or newer and vLLM 0.35 or a nightly build. Read docs/MOE_GUIDE.md first."
+
+# Added 2026-12-06 (owner's decision D1). Qwen4-35B-A3B: a mixture of experts (256 experts per layer, 8 used per token, 40 layers: 30 Gated DeltaNet + 10 full attention), with a 20.5 B
+# parameter n-gram table, a next-token-prediction layer and a vision tower. 56.8 B parameters, 113.6 GB in 16 bit (the only repository the program accepts; the FP8 copy is not supported yet).
+# vram_* are estimates, not Qwen's figures: the program trains it with the experts kept frozen (4 bit above 64 experts) and the big table memory-mapped. Nothing here was run on the real checkpoint.
+[[model]]
+id = "qwen4-35b-a3b"
+name = "Qwen4 35B-A3B"
+family = "qwen4"
+repo = "Qwen/Qwen4-35B-A3B"
+official = "Qwen/Qwen4-35B-A3B"
+params_b = 35.0
+license = "Apache-2.0"
+vram_lora_gb = 32.0
+vram_qlora_gb = 24.0
+good_for = "A mixture-of-experts model with reasoning and images (35 B counted without the n-gram table, 3.3 B active per token). Meant for cutting experts, then healing; the Slim page shows what is ready."
+note = "113.6 GB download. Needs transformers 5.26 or newer and llama.cpp b12969 or newer; the layer-streamed teacher is needed for healing. Not available yet: cutting depth, width or the n-gram table, growing, vLLM and Ollama. Read docs/QWEN4_MOE.md first."

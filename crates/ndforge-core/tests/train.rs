@@ -12,9 +12,9 @@ use tempfile::tempdir;
 static ENV: Mutex<()> = Mutex::new(());
 
 #[test]
-fn catalog_has_the_seven_models_with_their_repos() {
+fn catalog_has_the_eight_models_with_their_repos() {
     let m = models();
-    assert_eq!(m.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b", "gemma4-e2b", "gemma4-e4b", "qwen3.8-27b", "inkling-2-mini"]);
+    assert_eq!(m.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b", "gemma4-e2b", "gemma4-e4b", "qwen3.8-27b", "inkling-2-mini", "qwen4-35b-a3b"]);
     // Qwen3.8 27B: checked on Hugging Face, same architecture as Qwen3.5
     assert_eq!((find("qwen3.8-27b").unwrap().repo.as_str(), find("qwen3.8-27b").unwrap().family.as_str()), ("unsloth/Qwen3.8-27B", "qwen3_5"));
     assert_eq!(find("qwen3.5-9b").unwrap().repo, "unsloth/Qwen3.5-9B");
@@ -40,7 +40,11 @@ fn the_five_small_models_fit_the_5090_with_16_bit_lora_and_the_27b_needs_4_bit()
     let ink = find("inkling-2-mini").unwrap();
     assert_eq!(recommended_method(&ink, Some(RTX5090)), Method::Qlora);
     assert_eq!(plan(&ink, Method::Lora, Preset::Normal, Some(RTX5090), DATA, None).fit, Fit::No);
-    for m in models().into_iter().filter(|m| m.id != "qwen3.8-27b" && m.id != "inkling-2-mini") {
+    // Qwen4-35B-A3B (a mixture of experts; our estimates, nothing measured): 4-bit on a 32 GB card
+    let q4 = find("qwen4-35b-a3b").unwrap();
+    assert_eq!((q4.family.as_str(), q4.repo.as_str()), ("qwen4", "Qwen/Qwen4-35B-A3B"));
+    assert_eq!(recommended_method(&q4, Some(RTX5090)), Method::Qlora);
+    for m in models().into_iter().filter(|m| m.id != "qwen3.8-27b" && m.id != "inkling-2-mini" && m.id != "qwen4-35b-a3b") {
         for preset in [Preset::Quick, Preset::Normal, Preset::Best] {
             let p = plan(&m, Method::Lora, preset, Some(RTX5090), DATA, None);
             assert!(matches!(p.fit, Fit::Yes | Fit::Tight), "{} {:?}: {:.1} GB {:?} {:?}", m.name, preset, p.est_vram_gb, p.fit, p.notes);

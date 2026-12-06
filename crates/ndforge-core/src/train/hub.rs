@@ -32,7 +32,7 @@ fn slug(repo: &str) -> String {
     format!("custom-{}", s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-"))
 }
 
-/// The chat format the worker knows for this model: "qwen3_5", "gemma4", "inkling2", or "generic" (the model's own chat template, its end-of-turn token).
+/// The chat format the worker knows for this model: "qwen3_5", "gemma4", "inkling2", "qwen4", or "generic" (the model's own chat template, its end-of-turn token).
 fn family_of(model_type: &str, architectures: &[String]) -> &'static str {
     let key = format!("{model_type} {}", architectures.join(" ")).to_lowercase().replace(['.', '-'], "_");
     if key.contains("qwen3_5") {
@@ -41,6 +41,8 @@ fn family_of(model_type: &str, architectures: &[String]) -> &'static str {
         "gemma4"
     } else if key.contains("inkling2") {
         "inkling2"
+    } else if key.contains("qwen4") {
+        "qwen4"
     } else {
         "generic"
     }

@@ -90,6 +90,12 @@ impl Inspect {
     pub fn inkling(&self) -> Option<&super::moe::MoeInfo> {
         self.moe.as_ref().filter(|m| m.arch == "inkling2_loop")
     }
+
+    /// The mixture-of-experts description of a model whose cuts go through `moe` (Inkling-2-Mini, Qwen4-35B-A3B: the families in `moe::ARCHES`); None for a dense model and for the
+    /// per-expert layouts. `inkling()` is the same for Inkling alone, for the code that only Inkling's loop and packed experts need.
+    pub fn moe_cuttable(&self) -> Option<&super::moe::MoeInfo> {
+        self.moe.as_ref().filter(|m| super::moe::rules_of(&m.arch).is_some())
+    }
 }
 
 /// The sizes of a Qwen3.5-style model that width pruning works on (the worker's `reshape_width.width_dims`).
@@ -502,7 +508,7 @@ pub fn validate(spec: &ReshapeSpec, ins: &Inspect) -> Result<()> {
     if !ins.supported {
         return Err(Error::new(ins.why.clone().unwrap_or_else(|| "Only Qwen3.5 and plain Llama/Qwen/Mistral-style models can be slimmed or grown so far.".into())));
     }
-    if let Some(m) = ins.inkling() {
+    if let Some(m) = ins.moe_cuttable() {
         return super::moe::validate_cut(spec, m);
     }
     if spec.passes.is_some() || spec.top_k.is_some() {

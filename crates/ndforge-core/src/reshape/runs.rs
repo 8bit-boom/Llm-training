@@ -188,7 +188,7 @@ pub fn inspect(m: &ModelEntry, kill: &AtomicBool, on_event: &mut dyn FnMut(Value
 pub fn build_job(p: &Project, m: &ModelEntry, spec: &ReshapeSpec, ins: &Inspect, name: &str) -> Result<Value> {
     plan::validate(spec, ins)?;
     // a mixture-of-experts cut that only changes the config (loop passes, experts per token) measures nothing
-    let measures = spec.mode == Mode::Prune && (spec.drop_layers.is_none() || spec.width.is_some()) && ins.inkling().is_none();
+    let measures = spec.mode == Mode::Prune && (spec.drop_layers.is_none() || spec.width.is_some()) && ins.moe_cuttable().is_none();
     let version = crate::train::runs::latest_version(p).map(|(n, _)| n);
     let train = version.map(|n| p.folder.join("datasets").join(format!("v{n}")).join("train.jsonl")).filter(|f| f.is_file());
     if measures && train.is_none() {
@@ -273,7 +273,7 @@ impl Drop for Active {
 }
 
 fn layers_after(ins: &Inspect, spec: &ReshapeSpec) -> u32 {
-    if ins.inkling().is_some() {
+    if ins.moe_cuttable().is_some() {
         return ins.layers;
     }
     match (&spec.drop_layers, spec.mode) {
@@ -296,7 +296,7 @@ pub fn execute_with_grace(p: &Project, spec: &ReshapeSpec, stop: Arc<AtomicBool>
     let ins = inspect(&m, &stop, on_event)?;
     plan::validate(spec, &ins)?;
     let depth_removed = spec.blocks > 0 || spec.drop_layers.is_some();
-    let make_name = || if ins.inkling().is_some() { name_for_moe(&m, spec) } else { name_for_shape(&m, spec.mode, layers_after(&ins, spec), spec.width.as_ref(), depth_removed) };
+    let make_name = || if ins.moe_cuttable().is_some() { name_for_moe(&m, spec) } else { name_for_shape(&m, spec.mode, layers_after(&ins, spec), spec.width.as_ref(), depth_removed) };
     let mut name = make_name();
     // two models made in the same second (or a folder left over) never share a folder
     let mut n = 1;

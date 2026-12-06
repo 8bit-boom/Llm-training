@@ -891,6 +891,15 @@ pub fn plan(ins: &Inspect, spec: &AutoSpec, vram_gb: Option<f64>, free_gb: Optio
     if spec.moe.is_some() {
         return super::auto_moe::plan(ins, spec, vram_gb, free_gb);
     }
+    if let Some(m) = ins.moe_cuttable().filter(|m| m.arch != "inkling2_loop") {
+        let mut out = AutoPlan {
+            ok: false, blockers: vec![format!("Auto-cut is not available for {} in this version of the program: it plans layer cuts, which this model does not take, and its expert plan is not built yet.", m.model_name())],
+            warnings: Vec::new(), original_b: ((ins.total_params as f64 / 1e9) * 100.0).round() / 100.0, target_b: spec.target_b, candidates: Vec::new(), chosen: None,
+            try_list: Vec::new(), stages: Vec::new(), disk: None, measure_load: String::new(), heal_hours: (0.0, 0.0), think_gate_minutes: None, measured_minutes: None, moe: None, time: None, speed: None, budget: None,
+        };
+        out.ok = false;
+        return out;
+    }
     let original_b = ins.total_params as f64 / 1e9;
     let mut out = AutoPlan {
         ok: false, blockers: Vec::new(), warnings: Vec::new(), original_b: (original_b * 100.0).round() / 100.0, target_b: spec.target_b, candidates: Vec::new(), chosen: None,

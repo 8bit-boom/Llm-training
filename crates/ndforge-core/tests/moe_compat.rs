@@ -127,3 +127,40 @@ mod reco {
         assert!(r.expected.iter().any(|e| e.experts == 80), "{:?}", r.expected.iter().map(|e| e.experts).collect::<Vec<_>>());
     }
 }
+
+// ------------------------------------------------------------------------------------------------------------------------- Qwen4-35B-A3B
+
+#[test]
+fn qwen4_needs_transformers_5_26_and_llama_cpp_b12969_and_says_what_it_does_not_know() {
+    let f = findings("qwen4", &have(Some("5.25.1"), Some("b12966"), Some("vllm/vllm-openai:nightly")));
+    let by = |t: &str| f.iter().find(|x| x.tool == t).unwrap();
+    assert_eq!((by("transformers").status.as_str(), by("llama.cpp").status.as_str()), ("too_old", "too_old"));
+    assert_eq!(by("transformers").command.as_deref(), Some("uv pip install \"transformers>=5.26.0,<6\""));
+    assert_eq!(by("transformers").rollback.as_deref(), Some("uv pip install \"transformers==5.25.1\""));
+    assert!(by("transformers").message.contains("5.25") && by("llama.cpp").message.contains("b12969"));
+    let ok = findings("qwen4", &have(Some("5.26.0"), Some("b12969"), None));
+    assert!(ok.iter().filter(|x| x.tool == "transformers" || x.tool == "llama.cpp").all(|x| x.status == "ok"));
+    // vLLM and Ollama are never claimed to work: "unknown" whatever is installed (decision D8)
+    for have in [have(Some("5.26.0"), Some("b12969"), Some("vllm/vllm-openai:qwen4")), Have::default()] {
+        let f = findings("qwen4", &have);
+        assert!(f.iter().filter(|x| x.tool == "vLLM" || x.tool == "Ollama").all(|x| x.status == "unknown" && x.need == "not verified"));
+        assert_eq!(f.iter().filter(|x| x.tool == "vLLM" || x.tool == "Ollama").count(), 2);
+    }
+    // nothing known about the machine: unknown, not a false alarm
+    assert!(findings("qwen4", &Have::default()).iter().all(|x| x.status == "unknown"));
+    // the per-family minimums, and Inkling's are untouched
+    assert_eq!((mins_of("qwen4").unwrap().transformers, mins_of("qwen4").unwrap().llama_build, min_transformers_of("qwen4")), ("5.26.0", 12969, "5.26.0"));
+    assert_eq!((min_transformers_of("inkling2"), min_transformers_of("qwen3_5"), MIN_TRANSFORMERS, MIN_LLAMA_BUILD), ("5.24.0", "5.24.0", "5.24.0", 12611));
+    assert!(mins_of("qwen3_5").is_none() && mins_of("gemma4").is_none());
+}
+
+#[test]
+fn the_qwen4_repository_is_compared_by_its_own_revision() {
+    let m = mins_of("qwen4").unwrap();
+    let same = repo_state_for("qwen4", &json!({"sha": m.tested_sha, "lastModified": "2026-12-01T00:00:00.000Z", "siblings": [{"rfilename": "config.json"}]}));
+    assert!(!same.changed, "{same:?}");
+    let moved = repo_state_for("qwen4", &json!({"sha": "0000000000000000000000000000000000000000", "lastModified": "2026-12-05T00:00:00.000Z", "siblings": [{"rfilename": "config.json"}]}));
+    assert!(moved.changed, "{moved:?}");
+    // Inkling's check does not see Qwen4's revision as its own
+    assert!(repo_state(&json!({"sha": m.tested_sha, "siblings": []})).changed);
+}

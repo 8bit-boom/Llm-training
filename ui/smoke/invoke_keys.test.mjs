@@ -40,7 +40,7 @@ test("the checker catches the two mistakes that happened", () => {
 
 test("the tokens and flags of the destructive commands are never an Option with a permissive default", () => {
   const c = rustCommands();
-  for (const [cmd, keys] of Object.entries({ storage_delete: ["ids", "dryRun", "pinned", "allowPinned"], imatrix_delete: ["id"], quantcheck_delete: ["id"], quantcheck_delete_logits: ["id"], reshape_remove: ["name"], model_remove: ["id"], transformers_upgrade_start: ["confirm"], transformers_rollback_start: ["confirm", "version"], vllm_image_start: ["confirm", "image"], vllm_image_back: ["confirm"], release_watch_check: ["auto"] }))
+  for (const [cmd, keys] of Object.entries({ storage_delete: ["ids", "dryRun", "pinned", "allowPinned"], imatrix_delete: ["id"], quantcheck_delete: ["id"], quantcheck_delete_logits: ["id"], reshape_remove: ["name"], model_remove: ["id"], transformers_upgrade_start: ["confirm"], transformers_upgrade_start_for: ["confirm", "family"], transformers_upgrade_plan_for: ["family"], transformers_rollback_start: ["confirm", "version"], vllm_image_start: ["confirm", "image"], vllm_image_back: ["confirm"], release_watch_check: ["auto"] }))
     for (const k of keys) assert.ok(c[cmd].find((p) => p.key === k).required, `${cmd}.${k} must be required`);
 });
 
@@ -62,8 +62,21 @@ test("Upgrade transformers: confirm is a required bool (a mis-spelled or missing
   assert.ok(checkArgs("transformers_upgrade_start", { confirmed: true }).length >= 1 && checkArgs("transformers_upgrade_start", {}).length >= 1);
   assert.ok(checkArgs("transformers_rollback_start", { confirm: true }).length >= 1, "the version is required too");
   const calls = invokeCalls(js).filter((x) => x.cmd.startsWith("transformers_"));
-  assert.deepEqual(calls.map((x) => x.cmd).sort(), ["transformers_rollback_start", "transformers_upgrade_plan", "transformers_upgrade_plan", "transformers_upgrade_start"]);
+  assert.deepEqual(calls.map((x) => x.cmd).sort(), ["transformers_rollback_start", "transformers_upgrade_plan", "transformers_upgrade_plan", "transformers_upgrade_plan_for", "transformers_upgrade_start", "transformers_upgrade_start_for"]);
   for (const x of calls) assert.deepEqual(checkArgs(x.cmd, Object.fromEntries((x.keys || []).map((k) => [k, 1]))), [], `line ${x.line}`);
+});
+
+test("Upgrade transformers for a family (Qwen4 needs 5.26.0): confirm and family are both required, and the old Inkling commands are unchanged", () => {
+  const c = rustCommands();
+  assert.deepEqual(c.transformers_upgrade_start_for.map((p) => [p.key, p.required]), [["confirm", true], ["family", true]]);
+  assert.deepEqual(c.transformers_upgrade_plan_for.map((p) => [p.key, p.required]), [["family", true]]);
+  assert.deepEqual(c.transformers_upgrade_start.map((p) => p.key), ["confirm"]);
+  assert.deepEqual(c.transformers_upgrade_plan, []);
+  assert.ok(checkArgs("transformers_upgrade_start_for", { confirm: true }).length >= 1, "a missing family is caught");
+  assert.ok(checkArgs("transformers_upgrade_start_for", { family: "qwen4" }).length >= 1, "a missing confirm is caught");
+  assert.ok(checkArgs("transformers_upgrade_start_for", { confirm: true, familyName: "qwen4" }).length >= 1);
+  assert.ok(checkArgs("transformers_upgrade_plan_for", {}).length >= 1);
+  assert.deepEqual(checkArgs("transformers_upgrade_start_for", { confirm: true, family: "qwen4" }), []);
 });
 
 test("the vLLM image action and the release check: confirm, image and auto are required, spelled in camelCase, and app.js calls them with those keys", () => {

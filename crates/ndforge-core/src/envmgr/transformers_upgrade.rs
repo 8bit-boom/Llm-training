@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::process::{quiet, run_lines, Stream};
 use super::{env_dir, find_uv, python_path, worker_dir};
 use crate::error::{Error, Result};
-use crate::reshape::moe_compat::{version_at_least, MIN_TRANSFORMERS};
+use crate::reshape::moe_compat::{mins_of, version_at_least, MIN_TRANSFORMERS};
 use crate::update::install::Activity;
 
 pub const PACKAGE: &str = "transformers";
@@ -24,7 +24,27 @@ const PINS_FILE: &str = "transformers_upgrade_pins.txt";
 
 /// `transformers>=5.24.0,<6`
 pub fn target_spec() -> String {
-    format!("{PACKAGE}>={MIN_TRANSFORMERS},<6")
+    target_spec_for("inkling2")
+}
+
+/// The version a family needs (Inkling-2-Mini 5.24.0, Qwen4-35B-A3B 5.26.0; the one of Inkling for a family that needs nothing special). An upgrade for one family never asks for less than
+/// another family needs: 5.26.0 satisfies Inkling too, and the Inkling button keeps asking for 5.24.0 only.
+pub fn min_for(family: &str) -> &'static str {
+    mins_of(family).map(|m| m.transformers).unwrap_or(MIN_TRANSFORMERS)
+}
+
+/// Ok for a family the program has a minimum for ("inkling2", "qwen4"); an Err in plain words for anything else (a command never falls back to a default minimum).
+pub fn check_family(family: &str) -> Result<()> {
+    if mins_of(family).is_some() {
+        Ok(())
+    } else {
+        Err(Error::new(format!("The program has no software minimum for the model family {family:?}; use inkling2 or qwen4.")))
+    }
+}
+
+/// `transformers>=<the family's minimum>,<6`
+pub fn target_spec_for(family: &str) -> String {
+    format!("{PACKAGE}>={},<6", min_for(family))
 }
 
 /// What the program needs to know about where it works. `production()` reads the real places; the tests give their own.
@@ -213,10 +233,16 @@ fn changes_json(changes: &[Change]) -> Value {
 
 /// What the button would do, for the confirmation: every fact the person should see before saying yes. Reads the environment (a second); changes nothing.
 pub fn plan_view(u: &Upgrade) -> Value {
+    plan_view_for(u, "inkling2")
+}
+
+/// `plan_view` for the family whose model the person is working with (its minimum and its target).
+pub fn plan_view_for(u: &Upgrade, family: &str) -> Value {
+    let min = min_for(family);
     let installed = u.py.is_file();
     let current = if installed { probe(&u.py, false).version } else { None };
     let record = read_record(&u.record);
-    let needed = current.as_deref().map(|v| !version_at_least(v, MIN_TRANSFORMERS));
+    let needed = current.as_deref().map(|v| !version_at_least(v, min));
     let can_go_back = record.as_ref().is_some_and(|r| current.as_deref().is_some_and(|c| c != r.previous) && installed && u.uv.is_some());
     let problem = if !installed {
         Some("The training software is not installed yet. Run Training setup first.".to_string())
@@ -227,19 +253,19 @@ pub fn plan_view(u: &Upgrade) -> Value {
     } else {
         None
     };
-    let spec = target_spec();
+    let spec = target_spec_for(family);
     let will_do = vec![
         format!("Install {spec} into the program's own Python environment: {}", u.py.display()),
         format!("It is {} now.", current.as_deref().map(|v| format!("transformers {v}")).unwrap_or_else(|| "not readable".into())),
         "This changes the program's training environment (the one every job uses), not your system Python.".to_string(),
-        "Qwen and Gemma keep working: the newer transformers only adds the Inkling model type.".to_string(),
+        format!("Qwen and Gemma keep working: the newer transformers only adds the {} model type.", if family == "qwen4" { "Qwen4" } else { "Inkling" }),
         "PyTorch and bitsandbytes are kept as they are; if the installer would have to change them, nothing is installed and you are told why.".to_string(),
         "Packages that transformers itself needs newer are changed too: the list is shown first, in the log, and again in the result.".to_string(),
         "If the install or the check afterwards fails, the version it replaced is put back by itself.".to_string(),
         format!("The old version is written to {} first.", u.record.display()),
     ];
     json!({
-        "package": PACKAGE, "target": spec, "min": MIN_TRANSFORMERS, "python": u.py, "env_dir": u.env_dir, "installer": "uv pip install",
+        "package": PACKAGE, "target": spec, "min": min, "family": family, "python": u.py, "env_dir": u.env_dir, "installer": "uv pip install",
         "current": current, "needed": needed, "ready": problem.is_none(), "problem": problem, "record_path": u.record,
         "previous": record.as_ref().map(|r| r.previous.clone()), "can_go_back": can_go_back, "record": record, "will_do": will_do,
         "go_back_to": record.as_ref().map(|r| format!("{PACKAGE}=={}", r.previous)),
@@ -252,6 +278,8 @@ struct Ctx<'a> {
     u: &'a Upgrade,
     total: usize,
     on_event: &'a mut dyn FnMut(Value),
+    /// the minimum the install must reach (the family's)
+    min: &'a str,
 }
 
 impl Ctx<'_> {
@@ -334,7 +362,7 @@ fn post_check(c: &mut Ctx, want: Option<&str>, pins_before: &[String]) -> std::r
     let v = p.version.unwrap_or_default();
     match want {
         Some(w) if v != w => return Err(format!("transformers {v} is installed, not {w}.")),
-        None if !version_at_least(&v, MIN_TRANSFORMERS) => return Err(format!("transformers {v} is installed, which is still older than {MIN_TRANSFORMERS}.")),
+        None if !version_at_least(&v, c.min) => return Err(format!("transformers {v} is installed, which is still older than {}.", c.min)),
         _ => {}
     }
     c.log(format!("transformers {v} imports."));
@@ -377,8 +405,8 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn base_result(action: &str, previous: Option<&str>, u: &Upgrade) -> Value {
-    json!({"task": "transformers", "action": action, "ok": false, "stopped": false, "previous": previous, "python": u.py, "target": target_spec(), "changed": [], "planned": [], "rolled_back": false, "rollback_ok": null, "record": u.record, "text": ""})
+fn base_result(action: &str, previous: Option<&str>, u: &Upgrade, target: &str) -> Value {
+    json!({"task": "transformers", "action": action, "ok": false, "stopped": false, "previous": previous, "python": u.py, "target": target, "changed": [], "planned": [], "rolled_back": false, "rollback_ok": null, "record": u.record, "text": ""})
 }
 
 /// Resolves what the installer would change for `requirement` (its `--dry-run`), without changing anything. Ok(changes) or Err(plain message); a guarded package in the list is an Err too.
@@ -424,16 +452,24 @@ fn stopped(mut r: Value, text: &str) -> Value {
 /// Upgrades transformers (steps: look, preview, install, check). `confirm` must be true; `activity` is asked again right before anything is changed (a queue run could have started).
 /// Errors (Err) mean nothing was touched. After that every end is an Ok with `ok`, `text`, `changed`, `rolled_back` (and `stopped` for a cancel), so the window can show it.
 pub fn run_upgrade(u: &Upgrade, confirm: bool, activity: &dyn Fn() -> Activity, cancel: &AtomicBool, on_event: &mut dyn FnMut(Value)) -> Result<Value> {
+    run_upgrade_for(u, "inkling2", confirm, activity, cancel, on_event)
+}
+
+/// `run_upgrade` for the family whose model the person is working with: it installs `target_spec_for(family)` (Qwen4: transformers>=5.26.0,<6) and refuses only when the installed
+/// version already reaches that family's minimum.
+pub fn run_upgrade_for(u: &Upgrade, family: &str, confirm: bool, activity: &dyn Fn() -> Activity, cancel: &AtomicBool, on_event: &mut dyn FnMut(Value)) -> Result<Value> {
+    check_family(family)?;
     check_start(confirm, &activity())?;
     require_env(u)?;
-    let mut c = Ctx { u, total: 4, on_event };
+    let min = min_for(family);
+    let mut c = Ctx { u, total: 4, on_event, min };
     c.step(1, "Looking at the training environment");
     let current = probe(&u.py, false).version.ok_or_else(|| Error::new("transformers is not installed in the program's environment, or its version could not be read. Run Training setup."))?;
-    if version_at_least(&current, MIN_TRANSFORMERS) {
-        return Err(Error::new(format!("transformers {current} is already {MIN_TRANSFORMERS} or newer. Nothing was changed.")));
+    if version_at_least(&current, min) {
+        return Err(Error::new(format!("transformers {current} is already {min} or newer. Nothing was changed.")));
     }
-    let spec = target_spec();
-    let mut r = base_result("upgrade", Some(&current), u);
+    let spec = target_spec_for(family);
+    let mut r = base_result("upgrade", Some(&current), u, &spec);
     let pins = write_pins(u).map_err(Error::new)?;
     c.log(format!("Installed now: transformers {current}; kept as they are: {}.", if pins.is_empty() { "no PyTorch found".to_string() } else { pins.join(", ") }));
 
@@ -513,14 +549,14 @@ pub fn run_rollback(u: &Upgrade, confirm: bool, version: &str, activity: &dyn Fn
     if rec.previous != version {
         return Err(Error::new(format!("The recorded earlier version is {}, not {version}. Look at the page again.", rec.previous)));
     }
-    let mut c = Ctx { u, total: 3, on_event };
+    let mut c = Ctx { u, total: 3, on_event, min: MIN_TRANSFORMERS };
     c.step(1, "Looking at the training environment");
     let current = probe(&u.py, false).version.ok_or_else(|| Error::new("transformers is not installed in the program's environment, or its version could not be read. Run Training setup."))?;
     if current == rec.previous {
         return Err(Error::new(format!("transformers {current} is already installed. Nothing was changed.")));
     }
     let requirement = format!("{PACKAGE}=={}", rec.previous);
-    let mut r = base_result("rollback", Some(&rec.previous), u);
+    let mut r = base_result("rollback", Some(&rec.previous), u, &target_spec());
     r["from"] = json!(current);
     let pins = write_pins(u).map_err(Error::new)?;
     c.step(2, &format!("Putting transformers {} back", rec.previous));
