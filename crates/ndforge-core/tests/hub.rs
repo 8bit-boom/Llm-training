@@ -27,6 +27,11 @@ fn hf() -> String {
     std::thread::spawn(move || {
         for req in server.incoming_requests() {
             let path = req.url().split('?').next().unwrap_or("").to_string();
+            if let Some(file) = path.strip_prefix("/acme/template-in-file/resolve/main/") {
+                let (code, text) = if file == "chat_template.jinja" { (200, "{% if enable_thinking %}<think>{% endif %}{{ messages }}") } else { (404, "") };
+                let _ = req.respond(tiny_http::Response::from_string(text).with_status_code(code));
+                continue;
+            }
             let repo = path.strip_prefix("/api/models/").unwrap_or("").to_string();
             let (code, body): (u16, Value) = match repo.as_str() {
                 "acme/Qwen3.5-7B-Instruct" => (200, chat(json!({"config": {"model_type": "qwen3_5", "architectures": ["Qwen3_5ForCausalLM"], "tokenizer_config": {"chat_template": "x"}}}))),
@@ -40,6 +45,10 @@ fn hf() -> String {
                 "acme/gated" => (200, chat(json!({"gated": "manual"}))),
                 "acme/login" => (401, json!({"error": "Invalid username or password."})),
                 "acme/Model-GGUF" => (200, chat(json!({"library_name": "gguf", "siblings": [{"rfilename": "m-Q4.gguf", "size": 4_000_000_000u64}]}))),
+                "acme/template-in-file" => (200, chat(json!({"config": {"model_type": "llama", "tokenizer_config": {"eos_token": "</s>"}},
+                    "siblings": [{"rfilename": "model.safetensors", "size": 15_200_000_000u64}, {"rfilename": "chat_template.jinja", "size": 250_000}]}))),
+                "acme/template-file-unreadable" => (200, chat(json!({"config": {"model_type": "llama", "tokenizer_config": {"eos_token": "</s>"}},
+                    "siblings": [{"rfilename": "model.safetensors", "size": 15_200_000_000u64}, {"rfilename": "chat_template.jinja", "size": 250_000}]}))),
                 "acme/base-model" => (200, chat(json!({"config": {"model_type": "llama", "tokenizer_config": {"eos_token": "</s>"}}}))),
                 "acme/custom-code" => (200, chat(json!({"config": {"model_type": "x", "auto_map": {"AutoModelForCausalLM": "modeling.X"}, "tokenizer_config": {"chat_template": "x"}}}))),
                 "acme/pre-quant" => (200, chat(json!({"config": {"model_type": "llama", "quantization_config": {"quant_method": "gptq"}, "tokenizer_config": {"chat_template": "x"}}}))),
@@ -328,4 +337,17 @@ fn the_saved_token_is_sent_as_an_authorization_header_and_a_refusal_points_to_th
     assert_eq!(seen.lock().unwrap().last().unwrap().as_deref(), Some("Bearer hf_FAKETOKEN123"));
     ndforge_core::general::token_clear().unwrap();
     drop(g);
+}
+
+
+#[test]
+fn a_chat_template_kept_in_its_own_file_is_found() {
+    let (_g, _d) = setup();
+    // the model page's answer shows no template (tokenizer_config.json has none), but chat_template.jinja is listed: it is read and the model is accepted
+    let found = lookup("acme/template-in-file").expect("a model with chat_template.jinja is a chat model");
+    assert!(found.warnings.iter().any(|w| w.contains("thinking")), "the template's thinking mode is noticed: {:?}", found.warnings);
+    // the file is listed but cannot be read from here: still not refused as a base model
+    assert!(lookup("acme/template-file-unreadable").is_ok());
+    // no template and no file: still a base model
+    assert!(lookup("acme/base-model").unwrap_err().0.contains("no chat template"));
 }

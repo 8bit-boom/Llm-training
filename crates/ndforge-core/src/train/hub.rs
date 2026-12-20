@@ -95,8 +95,51 @@ pub fn lookup(input: &str) -> Result<Found> {
         Err(ureq::Error::Status(code, _)) => return Err(Error::new(format!("Hugging Face answered with an error ({code}). Try again in a moment."))),
         Err(ureq::Error::Transport(t)) => return Err(Error::new(format!("Hugging Face could not be reached. Check the internet connection. [{t}]"))),
     };
+    let mut info = info;
+    fill_template_from_file(&agent, &repo, &mut info);
     let name = repo.split('/').nth(1).unwrap_or(&repo).replace(['_', '-'], " ");
     evaluate(&Ident { repo: repo.clone(), id: slug(&repo), name }, &info)
+}
+
+/// Newer repositories keep the chat template in a file of its own (`chat_template.jinja`, or `chat_template.json`) and leave it out of `tokenizer_config.json`, which is all the model
+/// page's answer shows. Without this such a model would be refused as "a base model with no chat template". When `tokenizer_config` has no template but the file is listed, its text is
+/// read (best effort) and put where the checks look for it; when it cannot be read the file's name stands in, so the model is not refused for a template that does exist.
+fn fill_template_from_file(agent: &ureq::Agent, repo: &str, info: &mut Value) {
+    let has = |v: &Value| v["config"]["tokenizer_config"]["chat_template"].as_str().is_some_and(|t| !t.is_empty());
+    if has(info) {
+        return;
+    }
+    let listed = |name: &str| info["siblings"].as_array().is_some_and(|a| a.iter().any(|f| f["rfilename"].as_str() == Some(name)));
+    let file = ["chat_template.jinja", "chat_template.json"].into_iter().find(|n| listed(n));
+    let Some(file) = file else { return };
+    let mut req = agent.get(&format!("{}/{repo}/resolve/main/{file}", base())).set("User-Agent", "nd-lore-forge");
+    if let Some(auth) = crate::general::hub_authorization() {
+        req = req.set("Authorization", &auth);
+    }
+    let text = req.call().ok().and_then(|r| {
+        use std::io::Read;
+        let mut s = String::new();
+        r.into_reader().take(4_000_000).read_to_string(&mut s).ok().map(|_| s)
+    });
+    let template = text.and_then(|t| {
+        if file.ends_with(".json") {
+            let v: Value = serde_json::from_str(&t).ok()?;
+            match &v["chat_template"] {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(items) => items.first().and_then(|i| i["template"].as_str().map(String::from)),
+                _ => None,
+            }
+        } else {
+            Some(t)
+        }
+    }).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("(the chat template is in {file}; it could not be read from here)"));
+    if !info["config"].is_object() {
+        info["config"] = serde_json::json!({});
+    }
+    if !info["config"]["tokenizer_config"].is_object() {
+        info["config"]["tokenizer_config"] = serde_json::json!({});
+    }
+    info["config"]["tokenizer_config"]["chat_template"] = Value::String(template);
 }
 
 /// A folder on this computer: it counts when it has a config.json; a path without one says what to pick.
