@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import protocol, reshape, reshape_recon, reshape_width, safetensors_io, speed
 from .reshape import ReshapeError
+from .families import tokenizer_dir
 
 TRY_FORMAT = 1
 TRY_FILE = "reshape_try.json"
@@ -685,6 +686,8 @@ def run_try(cfg: dict) -> int:
     if moe_layout.is_inkling(config):
         from . import moetry
         return moetry.run(cfg, src_dir or Path(repo), config)
+    if moe_layout.is_qwen4(config):
+        raise ReshapeError(reshapejob.QWEN4_CUT_NOT_YET.replace("Cutting Qwen4-35B-A3B", "Trying a cut of Qwen4-35B-A3B"))
     tc = reshape.text_config(config)
     types = reshape.layer_types_of(tc)
     period = reshapejob.check_period(config, types)
@@ -785,7 +788,7 @@ def run_try(cfg: dict) -> int:
     from transformers import AutoTokenizer
     protocol.progress("calibrate", 0.0, "Preparing the text")
     with protocol.timed("calibrate"):
-        batches = reshapejob._calibration(AutoTokenizer.from_pretrained(str(src_dir)), calib, cfg["source"].get("family", "generic"))
+        batches = reshapejob._calibration(AutoTokenizer.from_pretrained(tokenizer_dir(str(src_dir))), calib, cfg["source"].get("family", "generic"))
     data["tokens"] = sum(int(b["attention_mask"].sum()) for b in batches)
     data["load_used"] = mode
     protocol.log(f"Trying {len(todo)} cuts on {len(batches)} batches ({data['tokens']:,} tokens), model loaded as {mode}.")
@@ -819,7 +822,7 @@ def run_try(cfg: dict) -> int:
             rkey = reshapejob.reasoning_key(calib)
             used = max(1, min(measure_n - 1, round(measure_n * rkey["share"]))) if rkey and measure_n > 1 else 0
             rc = {**calib, "samples": r_samples, "max_len": r_len}
-            recon_state["b"] = reshapejob._calibration(AutoTokenizer.from_pretrained(str(src_dir)), rc, cfg["source"].get("family", "generic"), tail=True, head=head_n, skip_reasoning=used)
+            recon_state["b"] = reshapejob._calibration(AutoTokenizer.from_pretrained(tokenizer_dir(str(src_dir))), rc, cfg["source"].get("family", "generic"), tail=True, head=head_n, skip_reasoning=used)
             recon_state["overlap"] = reshape_recon.overlap(batch_rows(recon_state["b"]), batch_rows(state["batches"]))
             if recon_state["overlap"]:
                 protocol.log(f"Warning: {recon_state['overlap']} rows of the refit are also in the text of Try first; its held-out numbers are optimistic.")

@@ -26,6 +26,7 @@ from collections import deque
 from pathlib import Path
 
 from . import data, ggufinfo, protocol
+from .families import tokenizer_dir
 
 FORMAT = 1
 NO_IMATRIX = ("q8_0", "f16", "bf16")        # high precision: the matrix does (almost) nothing there
@@ -799,7 +800,7 @@ def load_tokenizer(sources):
     last = None
     for s in sources:
         try:
-            return AutoTokenizer.from_pretrained(str(s))
+            return AutoTokenizer.from_pretrained(tokenizer_dir(str(s)))
         except Exception as exc:    # noqa: BLE001
             last = exc
     raise last or ValueError("no tokenizer")

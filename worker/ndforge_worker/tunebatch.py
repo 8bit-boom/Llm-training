@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from . import healspeed, protocol, reshape, reshapejob
+from .families import tokenizer_dir
 
 DEFAULTS = {"calib": 4, "think": 8}
 THINK_QUESTIONS = 16
@@ -59,7 +60,7 @@ def run(job: dict) -> int:
     mode = reshapejob._choose_load(job.get("load", "auto"), est)
     protocol.progress("tune_batch", 0.0, f"Loading the model ({mode})")
     from transformers import AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(str(folder))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(folder)))
     model = reshapejob._load(folder, mode)
     cuda = torch.cuda.is_available()
     card = torch.cuda.mem_get_info()[1] / 1e6 if cuda else None

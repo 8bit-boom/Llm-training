@@ -1,0 +1,21 @@
+{"counts": [
+  {"arch": "qwen4_moe", "experts": 256, "top_k": 8, "allowed": [240, 224, 208, 192, 176, 160, 144, 128]},
+  {"arch": "qwen4_moe", "experts": 128, "top_k": 8, "allowed": [112, 96, 80, 64]},
+  {"arch": "qwen4_moe", "experts": 96, "top_k": 8, "allowed": [80, 64]},
+  {"arch": "qwen4_moe", "experts": 64, "top_k": 8, "allowed": []},
+  {"arch": "qwen4_moe", "experts": 128, "top_k": 16, "allowed": []},
+  {"arch": "inkling2_loop", "experts": 128, "top_k": 8, "allowed": [112, 96, 80, 64]},
+  {"arch": "inkling2_loop", "experts": 64, "top_k": 8, "allowed": [48, 32]}
+ ],
+ "checks": [
+  {"arch": "qwen4_moe", "experts": 256, "top_k": 8, "keep": 192, "ok": true},
+  {"arch": "qwen4_moe", "experts": 256, "top_k": 8, "keep": 128, "ok": true},
+  {"arch": "qwen4_moe", "experts": 256, "top_k": 8, "keep": 112, "ok": false},
+  {"arch": "qwen4_moe", "experts": 256, "top_k": 8, "keep": 200, "ok": false},
+  {"arch": "qwen4_moe", "experts": 128, "top_k": 8, "keep": 64, "ok": true},
+  {"arch": "qwen4_moe", "experts": 128, "top_k": 8, "keep": 48, "ok": false},
+  {"arch": "qwen4_moe", "experts": 128, "top_k": 16, "keep": 64, "ok": false},
+  {"arch": "qwen4_moe", "experts": 256, "top_k": 8, "keep": 256, "ok": false},
+  {"arch": "inkling2_loop", "experts": 64, "top_k": 8, "keep": 32, "ok": true},
+  {"arch": "inkling2_loop", "experts": 128, "top_k": 8, "keep": 48, "ok": false}
+ ]}

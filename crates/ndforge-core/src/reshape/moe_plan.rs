@@ -86,7 +86,10 @@ fn expected(ins: &Inspect, m: &MoeInfo, key: &str, experts: u32, top_k: u32, pas
 pub fn recommend(i: &RecoInput) -> Recommendation {
     let mut out = Recommendation { goal: i.goal.into(), order: Vec::new(), first_try: Vec::new(), expected: Vec::new(), warnings: Vec::new(), unknowns: Vec::new(), blocked: None };
     let Some(m) = i.ins.inkling() else {
-        out.blocked = Some("The recommendations are for Inkling-2-Mini; other models use the Slim page's own sizes.".into());
+        out.blocked = Some(match i.ins.moe_cuttable() {
+            Some(q) => format!("The recommendations for {} are written after its first measurements on a real card; this version only inspects it (docs/QWEN4_MOE.md says what is built and what is not).", q.model_name()),
+            None => "The recommendations are for Inkling-2-Mini; other models use the Slim page's own sizes.".into(),
+        });
         return out;
     };
     if !["size", "speed", "train"].contains(&i.goal) {

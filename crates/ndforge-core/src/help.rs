@@ -1,7 +1,7 @@
 //! The instruction texts shown in the help panel of every page (Markdown files in `help/`, compiled in).
 use pulldown_cmark::{html, Options, Parser};
 
-const PAGES: [(&str, &str); 17] = [
+const PAGES: [(&str, &str); 18] = [
     ("welcome", include_str!("../help/welcome.md")),
     ("data", include_str!("../help/data.md")),
     ("dataset", include_str!("../help/dataset.md")),
@@ -13,6 +13,7 @@ const PAGES: [(&str, &str); 17] = [
     ("memory", include_str!("../help/memory.md")),
     ("reshape", include_str!("../help/reshape.md")),
     ("moe", include_str!("../help/moe.md")),
+    ("qwen4", include_str!("../help/qwen4.md")),
     ("tune", include_str!("../help/tune.md")),
     ("imatrix", include_str!("../help/imatrix.md")),
     ("quantcheck", include_str!("../help/quantcheck.md")),

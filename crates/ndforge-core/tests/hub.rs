@@ -27,6 +27,16 @@ fn hf() -> String {
     std::thread::spawn(move || {
         for req in server.incoming_requests() {
             let path = req.url().split('?').next().unwrap_or("").to_string();
+            if let Some(file) = path.strip_prefix("/acme/template-in-file/resolve/main/") {
+                let (code, text) = if file == "chat_template.jinja" { (200, "{% if enable_thinking %}<think>{% endif %}{{ messages }}") } else { (404, "") };
+                let _ = req.respond(tiny_http::Response::from_string(text).with_status_code(code));
+                continue;
+            }
+            if path == "/acme/gated-open/resolve/main/config.json" {
+                let ok = req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer hf_FAKETOKEN123");
+                let _ = req.respond(tiny_http::Response::from_string(if ok { "{}" } else { "denied" }).with_status_code(if ok { 200 } else { 403 }));
+                continue;
+            }
             let repo = path.strip_prefix("/api/models/").unwrap_or("").to_string();
             let (code, body): (u16, Value) = match repo.as_str() {
                 "acme/Qwen3.5-7B-Instruct" => (200, chat(json!({"config": {"model_type": "qwen3_5", "architectures": ["Qwen3_5ForCausalLM"], "tokenizer_config": {"chat_template": "x"}}}))),
@@ -37,9 +47,14 @@ fn hf() -> String {
                 "acme/no-license" => (200, chat(json!({"cardData": {}, "tags": ["text-generation"]}))),
                 "acme/huge-70B" => (200, chat(json!({"safetensors": {"total": 70_000_000_000u64}}))),
                 "acme/no-template-check" => (200, chat(json!({"config": {"model_type": "llama"}}))),
+                "acme/gated-open" => (200, chat(json!({"gated": "manual"}))),
                 "acme/gated" => (200, chat(json!({"gated": "manual"}))),
                 "acme/login" => (401, json!({"error": "Invalid username or password."})),
                 "acme/Model-GGUF" => (200, chat(json!({"library_name": "gguf", "siblings": [{"rfilename": "m-Q4.gguf", "size": 4_000_000_000u64}]}))),
+                "acme/template-in-file" => (200, chat(json!({"config": {"model_type": "llama", "tokenizer_config": {"eos_token": "</s>"}},
+                    "siblings": [{"rfilename": "model.safetensors", "size": 15_200_000_000u64}, {"rfilename": "chat_template.jinja", "size": 250_000}]}))),
+                "acme/template-file-unreadable" => (200, chat(json!({"config": {"model_type": "llama", "tokenizer_config": {"eos_token": "</s>"}},
+                    "siblings": [{"rfilename": "model.safetensors", "size": 15_200_000_000u64}, {"rfilename": "chat_template.jinja", "size": 250_000}]}))),
                 "acme/base-model" => (200, chat(json!({"config": {"model_type": "llama", "tokenizer_config": {"eos_token": "</s>"}}}))),
                 "acme/custom-code" => (200, chat(json!({"config": {"model_type": "x", "auto_map": {"AutoModelForCausalLM": "modeling.X"}, "tokenizer_config": {"chat_template": "x"}}}))),
                 "acme/pre-quant" => (200, chat(json!({"config": {"model_type": "llama", "quantization_config": {"quant_method": "gptq"}, "tokenizer_config": {"chat_template": "x"}}}))),
@@ -84,7 +99,7 @@ fn a_good_model_is_looked_up_sized_and_given_a_family() {
     assert!((m.params_b - 7.6).abs() < 0.01 && m.name == "Qwen3.5 7B Instruct", "{m:?}");
     assert!(q.warnings.is_empty(), "{:?}", q.warnings);
     // the estimate follows the rule that fits the built-in models' published figures
-    for b in builtin_models().iter().filter(|b| b.id.starts_with("qwen")) {
+    for b in builtin_models().iter().filter(|b| b.id.starts_with("qwen") && !b.id.starts_with("qwen4")) {      // the rule is the dense models'; Qwen4 is a mixture of experts (its figures are our estimates, see catalog/models.toml)
         let (lora, _) = estimate_vram(b.params_b);
         assert!((lora - b.vram_lora_gb).abs() / b.vram_lora_gb < 0.25, "{}: estimate {lora} vs {}", b.name, b.vram_lora_gb);
     }
@@ -143,12 +158,12 @@ fn what_cannot_be_trained_is_refused_in_plain_words() {
 #[test]
 fn added_models_are_kept_listed_planned_and_removable() {
     let (_g, _d) = setup();
-    assert_eq!(models().len(), 7);
+    assert_eq!(models().len(), 8);
     let id = AppModel::custom_model_add("acme/Llama-3.2-3B-Instruct").unwrap();
     assert_eq!(id, "custom-acme-llama-3.2-3b-instruct");
     // only a model that passes the checks is ever saved
     assert!(AppModel::custom_model_add("acme/gated").is_err() && custom_models().len() == 1);
-    assert_eq!((models().len(), models()[7].custom, models()[0].custom), (8, true, false));
+    assert_eq!((models().len(), models()[8].custom, models()[0].custom), (9, true, false));
     let m = find(&id).unwrap();
     assert_eq!((m.family.as_str(), m.params_b), ("generic", 3.21));
     // it is planned like any other model
@@ -162,12 +177,12 @@ fn added_models_are_kept_listed_planned_and_removable() {
     // adding twice keeps one; built-in models cannot be removed; removing works and is remembered
     add_custom(m.clone()).unwrap();
     assert_eq!(custom_models().len(), 1);
-    assert!(remove_custom("qwen3.5-4b").unwrap_err().0.contains("added yourself") && models().len() == 8);
+    assert!(remove_custom("qwen3.5-4b").unwrap_err().0.contains("added yourself") && models().len() == 9);
     remove_custom(&id).unwrap();
-    assert_eq!((models().len(), find(&id).is_none()), (7, true));
+    assert_eq!((models().len(), find(&id).is_none()), (8, true));
     // a damaged file counts as no models
     std::fs::write(std::path::Path::new(&std::env::var("NDFORGE_CONFIG_DIR").unwrap()).join("custom_models.json"), "{ not json").unwrap();
-    assert_eq!(models().len(), 7);
+    assert_eq!(models().len(), 8);
 }
 
 #[test]
@@ -328,4 +343,34 @@ fn the_saved_token_is_sent_as_an_authorization_header_and_a_refusal_points_to_th
     assert_eq!(seen.lock().unwrap().last().unwrap().as_deref(), Some("Bearer hf_FAKETOKEN123"));
     ndforge_core::general::token_clear().unwrap();
     drop(g);
+}
+
+
+#[test]
+fn a_chat_template_kept_in_its_own_file_is_found() {
+    let (_g, _d) = setup();
+    // the model page's answer shows no template (tokenizer_config.json has none), but chat_template.jinja is listed: it is read and the model is accepted
+    let found = lookup("acme/template-in-file").expect("a model with chat_template.jinja is a chat model");
+    assert!(found.warnings.iter().any(|w| w.contains("thinking")), "the template's thinking mode is noticed: {:?}", found.warnings);
+    // the file is listed but cannot be read from here: still not refused as a base model
+    assert!(lookup("acme/template-file-unreadable").is_ok());
+    // no template and no file: still a base model
+    assert!(lookup("acme/base-model").unwrap_err().0.contains("no chat template"));
+}
+
+
+#[test]
+fn a_gated_model_is_accepted_when_the_saved_token_has_access() {
+    let (_g, _d) = setup();
+    // no token: refused, and the text says to save one in the card
+    let e = lookup("acme/gated-open").unwrap_err().0;
+    assert!(e.contains("gated or private") && e.contains("Hugging Face token") && e.contains("none is saved"), "{e}");
+    // a token that has no access: refused with the "token saved but no access" text
+    ndforge_core::general::token_set("hf_WRONGTOKEN12345").unwrap();
+    let e = lookup("acme/gated-open").unwrap_err().0;
+    assert!(e.contains("although a Hugging Face token is saved") && !e.contains("hf_WRONG"), "{e}");
+    // a token with access: the model is accepted
+    ndforge_core::general::token_set("hf_FAKETOKEN123").unwrap();
+    assert!(lookup("acme/gated-open").is_ok());
+    ndforge_core::general::token_clear().unwrap();
 }

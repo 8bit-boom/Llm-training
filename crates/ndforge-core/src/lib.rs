@@ -30,6 +30,8 @@ pub mod timing;
 pub mod unsloth;
 pub mod update;
 pub mod vllm;
+pub mod vllm_image;
+pub mod release_watch;
 pub mod winhints;
 pub mod vllm_plan;
 pub mod settings;

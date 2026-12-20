@@ -1862,7 +1862,7 @@ async function fixDo(act) {
       if (rs.hl && rs.hl.name) await rsLoadHeal(rs.hl.name);
       if (healUseSafer()) { render(); rsHealEstimate(); } else render();
     } else if (act === "repair") { await go("setup"); startEnv("env_install", { unsloth: !env.noUnsloth }); }
-    else if (act === "tf_upgrade") await tfAsk("upgrade");
+    else if (act === "tf_upgrade") await tfAsk("upgrade", tfFamily());
   } catch (e) { alert(String(e)); }
 }
 const LC_WHY = { all: "It is needed to make GGUF files with llama.cpp (the importance matrix, the mixed sizes).", imatrix: "It is needed to measure an importance matrix.", perplexity: "Compare quants needs its llama-perplexity program.", merge: "Merging matrices needs its llama-imatrix program." };
@@ -2065,7 +2065,7 @@ function renderTimeCard() {
 // Built from a research report and not yet run on this PC. Nothing is installed by the program; the status says what was found and what to install yourself.
 const vl = { status: null, busy: false, err: null, saved: null, report: undefined, run: null, model: "", confirm: false, adapter: "" };
 const VL_KINDS = [["auto", "Find it myself"], ["docker", "Docker Desktop (docker.exe)"], ["docker_wsl", "Docker inside WSL"], ["wslc", "WSLc (WSL 3.x containers, templates)"], ["wsl", "vLLM installed in WSL"], ["url", "A server that already runs"]];
-function vllmSettings() { return (typeof state !== "undefined" && state && state.settings && state.settings.vllm) || { enabled: false, kind: "auto", image: "vllm/vllm-openai:v0.34.0", distro: "", venv: "~/.ndforge/vllm", url: "", model_volume: "ndforge-vllm-hf", model_dir: "", teacher_repo: "cyankiwi/Qwen3.8-27B-AWQ-INT4", adapter_rounds: false, kv_cache_dtype: "auto", kv_cache_dtype_teacher: false, llama_cache_type: "f16", wslc: {}, teacher: VL_TEACHER_DEFAULT }; }
+function vllmSettings() { return (typeof state !== "undefined" && state && state.settings && state.settings.vllm) || { enabled: false, kind: "auto", image: "vllm/vllm-openai:v0.34.0", inkling_image: "", distro: "", venv: "~/.ndforge/vllm", url: "", model_volume: "ndforge-vllm-hf", model_dir: "", teacher_repo: "cyankiwi/Qwen3.8-27B-AWQ-INT4", adapter_rounds: false, kv_cache_dtype: "auto", kv_cache_dtype_teacher: false, llama_cache_type: "f16", wslc: {}, teacher: VL_TEACHER_DEFAULT }; }
 const VL_TEACHER_DEFAULT = { enabled: false, route: "auto", pairs: { "Qwen/Qwen3.8-27B": "cyankiwi/Qwen3.8-27B-AWQ-INT4" }, confirmed: {}, required: false };
 const vllmTeacher = () => ({ ...VL_TEACHER_DEFAULT, ...(vllmSettings().teacher || {}) });
 const vlPairsText = (m) => Object.entries(m || {}).map(([a, b]) => `${a} = ${b}`).join("\n");
@@ -2090,6 +2090,7 @@ function renderVllm() {
     <div class="row">${f("vl-volume", "Docker volume for models", v.model_volume, "ndforge-vllm-hf")}${f("vl-dir", "Model folder (optional, slow under /mnt/)", v.model_dir, "")}${f("vl-teacher", "Pre-quantized original (27 B)", v.teacher_repo, "", 300)}</div>
     <div class="row"><label class="opt" title="Untested: LoRA on the linear-attention layers is reported garbled in some versions. The standard engine stays the exact way until an agreement run."><input type="checkbox" id="vl-adapter" ${v.adapter_rounds ? "checked" : ""}> Check the rounds of a heal (model + LoRA) with vLLM (untested, off)</label></div>
     ${vllmKvCard(v)}
+    ${viInklingCard(v)}
     ${vllmTeacherCard()}
     <details><summary>WSLc command templates (advanced, JSON)</summary><textarea id="vl-wslc" rows="4" style="width:100%">${esc(JSON.stringify(v.wslc || {}, null, 1))}</textarea><p class="dim small">Keys: run, stop, remove, logs, list, pull, gputest, gpu_flag, shm, publish, env, test_image. See docs/VLLM.md.</p></details>
     <div class="row"><button class="secondary" id="vl-save">Save</button><button class="secondary" id="vl-detect" ${vl.busy ? "disabled" : ""}>Look for the engine</button></div>
@@ -2163,7 +2164,7 @@ function wireVllm() {
   const sv = $("vl-save"); if (sv) sv.onclick = async () => {
     let wslc = {};
     try { wslc = JSON.parse(val("vl-wslc") || "{}"); } catch (_) { vl.err = "The WSLc templates are not valid JSON."; render(); return; }
-    const v = { enabled: $("vl-enabled").checked, kind: val("vl-kind") || "auto", image: val("vl-image"), distro: val("vl-distro"), venv: val("vl-venv"), url: val("vl-url"), model_volume: val("vl-volume"), model_dir: val("vl-dir"),
+    const v = { enabled: $("vl-enabled").checked, kind: val("vl-kind") || "auto", image: val("vl-image"), inkling_image: vllmSettings().inkling_image || "", distro: val("vl-distro"), venv: val("vl-venv"), url: val("vl-url"), model_volume: val("vl-volume"), model_dir: val("vl-dir"),
       teacher_repo: val("vl-teacher"), adapter_rounds: $("vl-adapter").checked, wslc, kv_cache_dtype: val("vl-kv") || "auto", kv_cache_dtype_teacher: !!($("vl-kv-teacher") || {}).checked, llama_cache_type: val("vl-llama-kv") || "f16",
       teacher: { enabled: $("vl-t-on").checked, route: val("vl-t-route") || "auto", required: $("vl-t-required").checked, pairs: vlPairsParse(($("vl-t-pairs") || {}).value), confirmed: vlPairsParse(($("vl-t-confirmed") || {}).value) } };
     try { setState(await invoke("vllm_set", { vllm: v })); vl.err = null; vl.saved = "Saved."; } catch (e) { vl.err = String(e); vl.saved = null; }
@@ -2694,6 +2695,7 @@ async function startEnv(cmd, args) {
 
 function onEnvEvent(p) {
   if (p.task === "transformers" || (p.data && p.data.task === "transformers") || tf.running) { onTfEvent(p); return; }
+  if (p.task === "vllm_image" || (p.data && p.data.task === "vllm_image") || vi.running) { onViEvent(p); return; }
   if (p.task === "llamacpp" || (p.data && p.data.task === "llamacpp") || (lc.running && (p.kind === "done" || p.kind === "error" || p.kind === "log" || p.kind === "step" || p.kind === "progress"))) { onLlamaEvent(p); return; }
   if (p.kind === "log") env.log.push(p.text);
   else if (p.kind === "step") { env.step = `Step ${p.index} of ${p.total}: ${p.text}`; env.progress = (p.index - 1) / p.total; }
@@ -4610,6 +4612,7 @@ function renderReshape() {
       <td>${m.summary ? `<button class="link" data-rsshow="${esc(m.name)}">Show</button> ` : ""}<button class="link" data-rsdelete="${esc(m.name)}" ${rs.running || rs.testing ? "disabled" : ""}>Delete</button></td></tr>`).join("")}</table></div>` : "";
   const toAuto = `<div class="card wide"><p style="margin:0">Want it all in one click? <button class="link" id="rs-open-auto">Open Auto</button> <span class="dim small">(measures, cuts, heals, checks and exports, one step after the other)</span></p></div>`;
   if (moeOn()) return head + msg + intro + toAuto + pick + moeCard(st) + moeMake(st) + healSection() + result + list + rsxCard(st);
+  if (q4On()) return head + msg + intro + pick + q4Card(st) + result + list;
   return head + msg + intro + toAuto + pick + size + tryCard() + make + healSection() + result + list + rsxCard(st);
 }
 
@@ -5268,7 +5271,7 @@ function render() {
   if (!state) return;
   renderSteps();
   const el = $("page");
-  el.innerHTML = tfDialogHtml() + (page === "welcome" ? renderWelcome() : page === "data" ? renderData() : page === "setup" ? renderSetup() : page === "dataset" ? renderDataset() : page === "train" ? renderTrain() : page === "storage" ? renderStorage() : page === "tune" ? renderTune() : page === "auto" ? renderAuto() : page === "reshape" ? renderReshape() : page === "use" ? renderUse() : page === "imatrix" ? renderImatrix() : page === "quantcheck" ? renderQuantcheck() : page === "test" ? renderTest() : page === "guide" ? renderGuide() : renderSoon(page));
+  el.innerHTML = tfDialogHtml() + viDialogHtml() + (page === "welcome" ? renderWelcome() : page === "data" ? renderData() : page === "setup" ? renderSetup() : page === "dataset" ? renderDataset() : page === "train" ? renderTrain() : page === "storage" ? renderStorage() : page === "tune" ? renderTune() : page === "auto" ? renderAuto() : page === "reshape" ? renderReshape() : page === "use" ? renderUse() : page === "imatrix" ? renderImatrix() : page === "quantcheck" ? renderQuantcheck() : page === "test" ? renderTest() : page === "guide" ? renderGuide() : renderSoon(page));
   $("status").textContent = state.project ? `Project: ${state.project.name}  (${state.project.folder})` : "No project open";
   updChip();
   applyTheme();
@@ -5291,6 +5294,7 @@ function wire() {
   document.querySelectorAll("[data-fix]").forEach((b) => b.onclick = () => fixDo(b.dataset.fix));
   wireQueue();
   wireTf();
+  wireVi();
   const kd = $("keep-display"); if (kd) kd.onchange = async () => { try { setState(await invoke("set_setting", { key: "keep_display_on", value: kd.checked })); } catch (e) { alert(String(e)); } };
   const nf = $("notify-on"); if (nf) nf.onchange = async () => { try { setState(await invoke("set_setting", { key: "notifications", value: nf.checked })); } catch (e) { alert(String(e)); } };
   const wh = $("webhook-save"); if (wh) wh.onclick = async () => { try { setState(await invoke("webhook_set", { url: ($("webhook-url") || {}).value || "" })); } catch (e) { alert(String(e)); } };
@@ -5500,14 +5504,19 @@ init();
 // without measuring: loop passes and experts per token (config only). Removing experts follows the measuring (moe_measure).
 function moeOn() { const i = rs.options && rs.options.inspect; return !!(i && i.supported && i.moe && i.moe.arch === "inkling2_loop"); }
 
+// Qwen4-35B-A3B (docs/QWEN4_MOE.md): the same software check as Inkling's, its own facts, and a plain list of what is not available yet. The cut itself arrives with the measuring step.
+function q4On() { const i = rs.options && rs.options.inspect; return !!(i && i.supported && i.moe && i.moe.arch === "qwen4_moe"); }
+function tfFamily() { return q4On() ? "qwen4" : null; }
+
 async function moeLoad(withRepo) {
-  if (!moeOn() || !rs.model) return;
+  if ((!moeOn() && !q4On()) || !rs.model) return;
   if (moe.model !== rs.model) { moe.compat = null; moe.repo = null; moe.model = rs.model; moe.passes = ""; moe.topK = ""; moe.experts = ""; }
   moe.loading = true; moe.err = null; if (onReshape()) render();
   try { const r = await invoke("moe_compat", { model: rs.model, checkRepo: !!withRepo }); moe.compat = r; if (r.repo) moe.repo = r.repo; } catch (e) { moe.err = String(e); }
   moe.loading = false; moe.checking = false;
   if (onReshape()) render();
   moeMeasInfo();
+  if (!rw.started && (state.settings || {}).check_updates !== false) { rw.started = true; rwCheck(true); }          // the program's own look: at most once in 24 hours (the command decides), never on a switched-off setting
 }
 
 // is there a measurement of the experts of this model on the saved data with these settings?
@@ -5573,9 +5582,28 @@ function moeSize(b) { return b ? (b / 1e9).toFixed(1) + " GB" : "?"; }
 function moeCompatHtml() {
   const c = moe.compat; if (!c) return moe.loading ? `<p class="dim">Checking the installed software…</p>` : "";
   const rows = (c.findings || []).map((f) => `<li class="pf-${f.status === "ok" ? "ok" : f.status === "too_old" ? "fail" : "warn"}"><strong>${esc(f.tool)}</strong> ${esc(f.have || "not known")} <span class="dim">(needs ${esc(f.need)})</span> — ${esc(f.message)}
-    ${f.fix ? `<div class="small">${esc(f.fix)}</div>` : ""}${f.command ? `<div class="small"><code>${esc(f.command)}</code>${f.rollback ? ` <span class="dim">to go back: <code>${esc(f.rollback)}</code></span>` : ""}</div>` : ""}${tfButtons(f)}</li>`).join("");
+    ${f.fix ? `<div class="small">${esc(f.fix)}</div>` : ""}${f.command ? `<div class="small"><code>${esc(f.command)}</code>${f.rollback ? ` <span class="dim">to go back: <code>${esc(f.rollback)}</code></span>` : ""}</div>` : ""}${tfButtons(f)}${viButtons(f)}</li>`).join("");
   const repo = moe.repo ? `<p class="${moe.repo.changed ? "warn" : "dim"} small">${esc(moe.repo.message)}</p>` : "";
-  return `<div class="pf ${c.summary ? "pf-bad" : ""}"><div class="small dim">Software this model needs</div><ul>${rows}</ul>${c.summary ? `<div class="warn">${esc(c.summary)}</div>` : ""}</div>${repo}`;
+  return `<div class="pf ${c.summary ? "pf-bad" : ""}"><div class="small dim">Software this model needs</div><ul>${rows}</ul>${c.summary ? `<div class="warn">${esc(c.summary)}</div>` : ""}${rwHtml()}</div>${repo}`;
+}
+
+function q4Card(st) {
+  const ins = rs.options.inspect, m = ins.moe, gb = (x) => (x / 1e9).toFixed(1);
+  if (moe.q4help == null && !moe.q4helpLoading) { moe.q4helpLoading = true; invoke("help", { key: "qwen4" }).then((h) => { moe.q4help = h; }).catch(() => { moe.q4help = ""; }).finally(() => { moe.q4helpLoading = false; if (onReshape()) render(); }); }
+  return `<div class="card wide" id="q4-card"><h2>2 · What to change <span class="dim small">(Qwen4 mixture of experts)</span></h2>
+    <p>${m.experts} experts in each of ${ins.layers} layers, ${m.top_k} used per token, ${m.shared || 1} shared expert. About ${gb(m.active_params)} B parameters work per token of ${gb(ins.total_params)} B in all;
+    ${m.ple_params ? `${gb(m.ple_params)} B of those are one big table of word-group vectors on layer 2 (kept apart, never cut), ` : ""}${m.vision_params ? `${gb(m.vision_params)} B are the image part (copied unchanged), ` : ""}${m.mtp_params ? `${gb(m.mtp_params)} B are the next-token helper layer (kept).` : ""}</p>
+    ${moeCompatHtml()}
+    <div class="row"><button class="secondary" id="moe-check" ${moe.checking || rs.running ? "disabled" : ""}>Check the model's repository for changes</button>
+      <button class="secondary" id="moe-recheck" ${moe.loading ? "disabled" : ""}>Check the software again</button></div>
+    ${moe.err ? `<div class="err">${esc(moe.err)}</div>` : ""}
+    <div class="pf pf-bad" id="q4-notyet"><div class="small dim">Not available yet</div><ul>
+      <li>Removing experts: it arrives with the measuring step, so nothing can be cut here yet. This page only looks at the model today.</li>
+      <li>Cutting whole layers, thinning the layers, trimming the big word-group table, and growing the model.</li>
+      <li>vLLM and Ollama for this model: experimental, hidden until they have been tried on this PC.</li>
+      <li>Trimming the vocabulary: refused for good, because the big table is computed from the vocabulary size.</li></ul>
+      <div class="small dim">Nothing in this version was run on the real 113 GB checkpoint or a graphics card; the numbers above are read from the model's file headers.</div></div>
+    <details id="q4-help"><summary>How Qwen4-35B-A3B is cut</summary>${moe.q4help || `<p class="dim">Loading…</p>`}</details></div>`;
 }
 
 function moeCard(st) {
@@ -5752,11 +5780,12 @@ function renderPyPackages() {
     <p class="dim small">Update installs ${esc(i.target)} into the program's own environment after you confirm what it will do; it keeps PyTorch, and puts the old version back by itself if anything fails. No account or key is needed.</p></div>`;
 }
 
-async function tfAsk(mode) {
+async function tfAsk(mode, family) {
+  tf.family = family || null;
   tf.open = true; tf.mode = mode; tf.stage = "confirm"; tf.plan = null; tf.error = null; tf.result = null; tf.log = []; tf.step = ""; tf.progress = null;
   render();
-  try { tf.plan = await invoke("transformers_upgrade_plan"); } catch (e) { tf.error = String(e); }
-  tf.info = tf.plan || tf.info;
+  try { tf.plan = tf.family ? await invoke("transformers_upgrade_plan_for", { family: tf.family }) : await invoke("transformers_upgrade_plan"); } catch (e) { tf.error = String(e); }
+  if (!tf.family) tf.info = tf.plan || tf.info;
   render();
 }
 
@@ -5765,6 +5794,7 @@ async function tfConfirm() {
   tf.running = true; tf.stage = "running"; tf.error = null; tf.log = []; tf.step = "Starting…"; tf.progress = null; render();
   try {
     if (tf.mode === "back") await invoke("transformers_rollback_start", { confirm: true, version: p.previous });
+    else if (tf.family) await invoke("transformers_upgrade_start_for", { confirm: true, family: tf.family });
     else await invoke("transformers_upgrade_start", { confirm: true });
   } catch (e) { tf.running = false; tf.stage = "result"; tf.error = String(e); render(); }
 }
@@ -5782,7 +5812,7 @@ function onTfEvent(p) {
 // the pages show the new state: the plan (versions), the software check of the Slim page, the setup checklist
 function tfAfter() {
   tfLoad();
-  try { if (moeOn()) moeLoad(false); } catch (_) { /* not on that page */ }
+  try { if (moeOn() || q4On()) moeLoad(false); } catch (_) { /* not on that page */ }
   try { refreshEnv(); } catch (_) { /* a preview */ }
 }
 
@@ -5819,7 +5849,7 @@ function tfDialogHtml() {
 
 function wireTf() {
   const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
-  on("tf-upgrade", () => tfAsk("upgrade"));
+  on("tf-upgrade", () => tfAsk("upgrade", tfFamily()));
   on("tf-update", () => tfAsk("upgrade"));
   on("tf-back", () => tfAsk("back"));
   on("tf-back2", () => tfAsk("back"));
@@ -5828,4 +5858,127 @@ function wireTf() {
   on("tf-dismiss", () => { tf.open = false; render(); });
   on("tf-close", () => { tf.open = false; tf.stage = "confirm"; render(); });
   on("tf-cancel", async () => { try { await invoke("env_cancel"); tf.step = "Stopping… (an install that was started is put back)"; render(); } catch (e) { alert(String(e)); } });
+}
+
+
+// ----------------------------------------------------------------------------------------------------------------- Check for newer releases, and the vLLM image that loads Inkling (docs/VLLM.md, docs/MOE_GUIDE.md section 7)
+// The release check asks GitHub's public API (no account) for the latest stable Ollama and vLLM and whether their notes mention Inkling. The image action sets an Inkling-only image setting after pulling it.
+// It is groundwork: the program's vLLM route for the packed Inkling is refused on purpose, and the screen says so wherever the action is offered.
+const VI_LIMIT = "Healing still uses the slower in-process teacher until a vLLM route for the packed Inkling is verified. The image setting only prepares for that; nothing in the program uses vLLM for Inkling yet.";
+let rw = { data: null, busy: false, err: null, started: false };
+let vi = { open: false, mode: "set", stage: "confirm", plan: null, running: false, step: "", progress: null, log: [], result: null, error: null };
+
+async function rwCheck(auto) {
+  rw.busy = !auto; rw.err = null; if (!auto) render();
+  try { rw.data = await invoke("release_watch_check", { auto: !!auto }); } catch (e) { rw.err = String(e); }
+  rw.busy = false;
+  try { if (onReshape() || page === "setup") render(); } catch (_) { /* a preview without a window */ }
+}
+
+function rwHtml() {
+  const d = rw.data;
+  const rel = (r) => `<li><strong>${esc(r.repo)}</strong> ${esc(r.tag)} <span class="dim">(${esc((r.published || "").slice(0, 10) || "date not given")})</span> — ${r.inkling ? `<span class="ok">the release notes mention Inkling</span>` : `<span class="dim">the release notes do not mention Inkling</span>`}
+    ${r.inkling ? `<ul class="small dim">${(r.excerpts || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</li>`;
+  const when = d && d.checked_at ? new Date(d.checked_at * 1000).toLocaleString() : "";
+  return `<div id="rw-box" class="small"><div class="row"><button class="secondary" id="rw-check" ${rw.busy ? "disabled" : ""}>Check for newer releases</button>
+      <span class="dim">Asks GitHub's public release list (no account, nothing is sent but the question): the latest stable Ollama and vLLM, and whether their notes name Inkling. A release that supports Inkling shows here when it appears. The answer is kept for 6 hours.</span></div>
+    ${rw.busy ? `<p class="dim" aria-live="polite">Asking GitHub…</p>` : ""}${rw.err ? `<div class="err">${esc(rw.err)}</div>` : ""}
+    ${d && d.error ? `<p class="warn" id="rw-error">${esc(d.message)}</p>` : ""}
+    ${d && d.releases && d.releases.length ? `<ul id="rw-list">${d.releases.map(rel).join("")}</ul><p class="dim">${d.cached ? "The saved answer" : "Asked just now"}${when ? `, from ${esc(when)}` : ""}.${d.inkling_in_notes ? " A release note names Inkling: read it on GitHub before you update anything; it may say which computers it runs on." : ""}</p>` : ""}</div>`;
+}
+
+// next to the vLLM line of the software list: the action, and always the honest limit
+function viButtons(f) {
+  if (f.tool !== "vLLM") return "";
+  const off = vi.running || tf.running || env.running ? "disabled" : "";
+  const set = (vllmSettings().inkling_image || "").trim();
+  const use = f.status !== "ok" ? `<button class="primary" id="vi-use" ${off}>Use the vLLM image that loads Inkling</button>` : "";
+  const back = set ? `<button class="secondary" id="vi-back" ${off}>Go back (clear the Inkling image ${esc(set)})</button>` : "";
+  return `<div class="row">${use}${back}</div><p class="warn small" id="vi-limit">${esc(VI_LIMIT)}</p>`;
+}
+
+// Settings, vLLM engine card
+function viInklingCard(v) {
+  const off = vi.running || tf.running || env.running ? "disabled" : "", set = (v.inkling_image || "").trim();
+  return `<fieldset class="soft" id="vi-card"><legend>The vLLM image for Inkling-2-Mini (groundwork)</legend>
+    <p class="small">Image for Inkling: <strong id="vi-current">${set ? esc(set) : "not set: the pinned image is used for everything"}</strong>. Every other model keeps ${esc(v.image || "the pinned image")}.</p>
+    <p class="dim small">Inkling 2 needs vLLM 0.35 or newer, or the nightly image; the program's pin is 0.34. The button downloads that image (several GB) and sets it for Inkling only, after you confirm.</p>
+    <div class="row"><button class="primary" id="vi-use2" ${off}>Use the vLLM image that loads Inkling</button>${set ? `<button class="secondary" id="vi-back2" ${off}>Go back</button>` : ""}</div>
+    <p class="warn small" id="vi-limit2">${esc(VI_LIMIT)}</p></fieldset>`;
+}
+
+async function viAsk(mode) {
+  vi.open = true; vi.mode = mode; vi.stage = "confirm"; vi.plan = null; vi.error = null; vi.result = null; vi.log = []; vi.step = ""; vi.progress = null;
+  render();
+  try { vi.plan = await invoke("vllm_image_plan"); } catch (e) { vi.error = String(e); }
+  render();
+}
+
+async function viConfirm() {
+  const p = vi.plan; if (!p || vi.running) return;
+  vi.error = null; vi.log = [];
+  if (vi.mode === "back") {
+    try { vi.result = await invoke("vllm_image_back", { confirm: true }); vi.stage = "result"; viAfter(); } catch (e) { vi.stage = "result"; vi.error = String(e); }
+    render(); return;
+  }
+  vi.running = true; vi.stage = "running"; vi.step = "Starting…"; vi.progress = null; render();
+  try { await invoke("vllm_image_start", { confirm: true, image: p.image }); } catch (e) { vi.running = false; vi.stage = "result"; vi.error = String(e); render(); }
+}
+
+function onViEvent(p) {
+  if (p.kind === "log") vi.log.push(p.text);
+  else if (p.kind === "step") { vi.step = `Step ${p.index} of ${p.total}: ${p.text}`; if (vi.progress == null || p.index < 2) vi.progress = (p.index - 1) / p.total; }
+  else if (p.kind === "progress") { vi.step = p.text || vi.step; vi.progress = p.value; }
+  else if (p.kind === "done") { vi.running = false; vi.stage = "result"; vi.result = p.data || {}; vi.progress = null; viAfter(); }
+  else if (p.kind === "error") { vi.running = false; vi.stage = "result"; vi.error = p.text; vi.progress = null; viAfter(); }
+  render();
+  const l = $("vi-log"); if (l) l.scrollTop = l.scrollHeight;
+}
+
+// the pages show the new setting: the window's copy of the settings, the software check
+function viAfter() {
+  setState_().then(() => { try { if (moeOn() || q4On()) moeLoad(false); else render(); } catch (_) { /* not on that page */ } });
+}
+
+function viDialogHtml() {
+  if (!vi.open) return "";
+  const p = vi.plan, back = vi.mode === "back";
+  const title = back ? "Go back: clear the Inkling image" : "Use the vLLM image that loads Inkling";
+  let body = "";
+  if (vi.stage === "confirm") {
+    const can = p && (back ? p.can_go_back : p.ready);
+    const facts = p ? (back
+      ? `<table class="small"><tr><td>Image for Inkling now</td><td><code>${esc(p.current || "not set")}</code></td></tr><tr><td>Afterwards</td><td>every model, Inkling too, uses <code>${esc(p.pinned_image)}</code></td></tr></table>
+         <p>This only clears the setting. The downloaded image stays in Docker.</p>`
+      : `<table class="small"><tr><td>Image</td><td><code id="vi-image">${esc(p.image)}</code></td></tr><tr><td>Why this one</td><td>${esc(p.why)}</td></tr><tr><td>Way to run</td><td>${esc(p.kind_name)}</td></tr>
+         <tr><td>Download with</td><td><code>${esc(p.command || "nothing to run")}</code></td></tr><tr><td>Free disk</td><td>${p.free_gb == null ? "could not be read" : esc(p.free_gb) + " GB"} (about ${esc(p.needed_gb)} GB are needed)</td></tr>
+         <tr><td>Set now</td><td>${esc(p.current || "not set")}</td></tr></table>
+         <ul>${(p.will_do || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`) : `<p class="dim">Looking at this computer…</p>`;
+    body = `${facts}${p && !back && p.problem ? `<div class="err" id="vi-problem">${esc(p.problem)}</div>` : ""}${p && !back && p.already ? `<p class="ok">${esc(p.image)} is already set for Inkling; Confirm downloads it again.</p>` : ""}${vi.error ? `<div class="err">${esc(vi.error)}</div>` : ""}
+      <p class="warn small" id="vi-limit-dlg">${esc(VI_LIMIT)}</p>
+      <div class="row"><button class="primary" id="vi-confirm" ${can ? "" : "disabled"}>Confirm</button><button class="secondary" id="vi-dismiss">Not now</button></div>`;
+  } else if (vi.stage === "running") {
+    body = `<div class="stepline" aria-live="polite">${esc(vi.step)}</div>${vi.progress != null ? `<progress max="1" value="${vi.progress}"></progress>` : ""}
+      <pre class="log" id="vi-log">${vi.log.slice(-200).map(esc).join("\n")}</pre><div class="row"><button class="secondary" id="vi-cancel">Cancel</button></div>`;
+  } else {
+    const r = vi.result, text = vi.error ? vi.error : r ? r.text : "", ok = !!r && r.ok === true && !vi.error;
+    body = `<div class="${ok ? "ok" : "err"}" id="vi-result">${esc(text)}</div>
+      ${ok ? "" : `<p class="dim small">No setting was changed.</p>`}<p class="warn small">${esc(VI_LIMIT)}</p>
+      ${vi.log.length ? `<details><summary>Log</summary><pre class="log">${vi.log.slice(-200).map(esc).join("\n")}</pre></details>` : ""}
+      <div class="row"><button class="primary" id="vi-close">Close</button></div>`;
+  }
+  return `<div id="vi-dialog" class="tf-back" role="dialog" aria-modal="true" aria-label="${title}"><div class="tf-box"><h2>${title}</h2>${body}</div></div>`;
+}
+
+function wireVi() {
+  const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
+  on("rw-check", () => rwCheck(false));
+  on("vi-use", () => viAsk("set"));
+  on("vi-use2", () => viAsk("set"));
+  on("vi-back", () => viAsk("back"));
+  on("vi-back2", () => viAsk("back"));
+  on("vi-confirm", viConfirm);
+  on("vi-dismiss", () => { vi.open = false; render(); });
+  on("vi-close", () => { vi.open = false; vi.stage = "confirm"; render(); });
+  on("vi-cancel", async () => { try { await invoke("env_cancel"); vi.step = "Stopping… (no setting is changed)"; render(); } catch (e) { alert(String(e)); } });
 }

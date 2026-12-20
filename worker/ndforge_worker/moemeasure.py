@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import inkling_load, moe_layout, moejob, protocol
 from .reshape import ReshapeError
+from .families import tokenizer_dir
 
 PROTOCOL_KEYS = ("experts", "top_k", "passes", "samples", "max_len", "version", "load", "source")
 
@@ -19,7 +20,7 @@ PROTOCOL_KEYS = ("experts", "top_k", "passes", "samples", "max_len", "version", 
 def _load(src_dir: Path, mode: str):
     """(model, tokenizer, load_used): the packed loader by default, transformers' own with mode "hf" """
     from transformers import AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(str(src_dir))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(src_dir)))
     if mode == "hf":
         return inkling_load.load_hf(src_dir), tok, "hf"
     return inkling_load.load_packed(src_dir), tok, "packed"
@@ -82,6 +83,8 @@ def run(cfg: dict) -> int:
     started = time.monotonic()
     src_dir = reshapejob._resolve_source(cfg["source"]["repo"])
     config = json.loads((src_dir / "config.json").read_text(encoding="utf-8"))
+    if moe_layout.is_qwen4(config):
+        raise ReshapeError("Measuring the experts of Qwen4-35B-A3B is not available in this version of the program yet (it needs the layer-by-layer loader that is built next).")
     if not moe_layout.is_inkling(config):
         raise ReshapeError("Measuring experts is only available for Inkling-2-Mini so far.")
     moe_layout.check_inkling_config(config)

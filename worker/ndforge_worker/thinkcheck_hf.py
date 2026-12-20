@@ -15,6 +15,7 @@ import time
 from . import families, protocol
 from .data import text_tokenizer
 from .thinkcheck import ThinkCheckError
+from .families import tokenizer_dir
 
 DEFAULT_BATCH = 8
 
@@ -68,7 +69,7 @@ def generate(requests: list, settings: dict, on_result, should_stop, job: dict) 
 
     from . import reshapejob, safetensors_io, speed
     folder = reshapejob._resolve_source(str(job["model"]))
-    tok = AutoTokenizer.from_pretrained(str(folder))
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(str(folder)))
     inner = text_tokenizer(tok)
     inner.padding_side = "left"
     if inner.pad_token_id is None:

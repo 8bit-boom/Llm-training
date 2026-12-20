@@ -20,3 +20,11 @@ Results are `{ok, stopped, text, previous, installed, changed: [{name, from, to}
 
 ## Not verified
 Tests use a stand-in Python and a stand-in `uv` (`crates/ndforge-core/tests/transformers_upgrade.rs`): success, failure with rollback, failed check, failed rollback, cancel, refusal while active, PyTorch change abort, Go back. A real upgrade with the real environment on a Windows PC, the real `uv --dry-run` output format on the lines ` + name==x` / ` - name==x` (the parser skips what it does not know; the PyTorch comparison after the install does not depend on it), and the GPU self-test afterwards were not run here.
+
+## Per model family (added 2026-12-06)
+
+The minimum depends on the model. Inkling-2-Mini needs transformers 5.24.0 (`transformers>=5.24.0,<6`, unchanged). Qwen4-35B-A3B needs 5.26.0 (`transformers>=5.26.0,<6`):
+5.25 has only an internal preview of the model type. The Slim page's button for a Qwen4 model uses two commands that take the family as a required argument
+(`transformers_upgrade_plan_for { family }`, `transformers_upgrade_start_for { confirm, family }`); a family the program has no minimum for is refused, never mapped to a default.
+The old commands (`transformers_upgrade_plan`, `transformers_upgrade_start`) and the Python packages card on the setup page still mean Inkling. Going back is the same for both
+(`transformers_rollback_start` puts the recorded version back). A minimum is never lowered for one family because another needs more.

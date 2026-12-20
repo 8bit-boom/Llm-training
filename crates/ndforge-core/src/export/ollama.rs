@@ -81,6 +81,12 @@ impl Ollama {
         Ollama { base: normalize_url(url), agent }
     }
 
+    /// A client for a quick look only (the software check): 2 seconds to connect, 3 to answer, so a server that is off or far away never holds a page up.
+    pub fn quick(url: &str) -> Ollama {
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout_read(Duration::from_secs(3)).timeout_write(Duration::from_secs(3)).build();
+        Ollama { base: normalize_url(url), agent }
+    }
+
     pub fn base(&self) -> &str {
         &self.base
     }

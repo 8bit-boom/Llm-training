@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from . import backends, fsutil, imatrix, llamacpp, mixedquant, protocol, vision
-from .families import default_non_thinking
+from .families import default_non_thinking, tokenizer_dir
 
 QUANTS = ("q4_k_m", "q5_k_m", "q6_k", "q8_0", "f16") + mixedquant.MIXED_IDS      # the last ones are "Mixed precision (our own recipe)": llama.cpp only, see mixedquant.py
 
@@ -218,7 +218,7 @@ def merge_hf(cfg, merged: Path):
     model = PeftModel.from_pretrained(base, cfg["adapter"]).merge_and_unload()
     protocol.progress("merge", 0.7, "Saving the merged model")
     model.save_pretrained(str(merged), safe_serialization=True)
-    tok = AutoTokenizer.from_pretrained(cfg["adapter"] if (Path(cfg["adapter"]) / "tokenizer_config.json").exists() else cfg["base"]["repo"])
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir(cfg["adapter"] if (Path(cfg["adapter"]) / "tokenizer_config.json").exists() else cfg["base"]["repo"]))
     tok.save_pretrained(str(merged))
     copied = vision.copy_processor_files(cfg["base"]["repo"], merged)
     if copied:

@@ -374,6 +374,21 @@ pub fn image_version(image: &str) -> String {
     }
 }
 
+/// Is this model id, folder or family the Inkling model? (the family `inkling2`, or an id with "inkling" in it, as the heal gate reads it)
+pub fn is_inkling(origin_or_family: &str) -> bool {
+    origin_or_family.to_ascii_lowercase().contains("inkling")
+}
+
+/// The vLLM settings a job for this model runs with. Only Inkling can have its own image (`inkling_image`, set by "Use the vLLM image that loads Inkling"); every other model, and Inkling
+/// while `inkling_image` is empty, keeps the pinned `image`. A settings object that is not changed is returned as it is (a copy), so no other job changes.
+pub fn settings_for(s: &VllmSettings, origin_or_family: &str) -> VllmSettings {
+    let mut out = s.clone();
+    if is_inkling(origin_or_family) && !s.inkling_image.trim().is_empty() {
+        out.image = s.inkling_image.trim().to_string();
+    }
+    out
+}
+
 fn norm_id(x: &str) -> String {
     x.trim().trim_end_matches('/').to_lowercase()
 }
