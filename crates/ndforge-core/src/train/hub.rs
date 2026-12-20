@@ -96,9 +96,32 @@ pub fn lookup(input: &str) -> Result<Found> {
         Err(ureq::Error::Transport(t)) => return Err(Error::new(format!("Hugging Face could not be reached. Check the internet connection. [{t}]"))),
     };
     let mut info = info;
+    check_gated_access(&agent, &repo, &mut info)?;
     fill_template_from_file(&agent, &repo, &mut info);
     let name = repo.split('/').nth(1).unwrap_or(&repo).replace(['_', '-'], " ");
     evaluate(&Ident { repo: repo.clone(), id: slug(&repo), name }, &info)
+}
+
+/// A gated or private model is usable when the saved Hugging Face token has access to it. The model page's answer says "gated" for everybody, so access is tested the only way that tells
+/// the truth: the model's own `config.json` is requested with the token. 200: the flags are cleared and the lookup goes on (the worker downloads with the same token as HF_TOKEN).
+/// Refused (401/403): the plain "token saved but no access" text. No token saved: the text is left to `evaluate`, which says what to do.
+fn check_gated_access(agent: &ureq::Agent, repo: &str, info: &mut Value) -> Result<()> {
+    if !(truthy(&info["private"]) || truthy(&info["gated"])) {
+        return Ok(());
+    }
+    let Some(auth) = crate::general::hub_authorization() else { return Ok(()) };
+    let url = format!("{}/{repo}/resolve/main/config.json", base());
+    match agent.get(&url).set("User-Agent", "nd-lore-forge").set("Authorization", &auth).call() {
+        Ok(_) => {
+            info["private"] = Value::Bool(false);
+            info["gated"] = Value::Bool(false);
+            Ok(())
+        }
+        Err(ureq::Error::Status(401 | 403, _)) => Err(Error::new(crate::general::hub_refused(&format!("access to {repo}")))),
+        Err(ureq::Error::Status(404, _)) => Ok(()),
+        Err(ureq::Error::Status(code, _)) => Err(Error::new(format!("Hugging Face answered with an error ({code}) when access to {repo} was checked. Try again in a moment."))),
+        Err(ureq::Error::Transport(t)) => Err(Error::new(format!("Hugging Face could not be reached to check access to {repo}. Check the internet connection. [{t}]"))),
+    }
 }
 
 /// Newer repositories keep the chat template in a file of its own (`chat_template.jinja`, or `chat_template.json`) and leave it out of `tokenizer_config.json`, which is all the model
@@ -220,7 +243,7 @@ fn evaluate(ident: &Ident, info: &Value) -> Result<Found> {
     let label = if std::path::Path::new(&repo).is_absolute() { ident.name.clone() } else { repo.clone() };
     let mut warnings: Vec<String> = Vec::new();
     if truthy(&info["private"]) || truthy(&info["gated"]) {
-        return Err(Error::new(format!("{label} is gated or private: it needs a Hugging Face login, which ND Lore Forge cannot use yet. Choose an open copy (for example from unsloth/...).")));
+        return Err(Error::new(format!("{label} is gated or private: it needs a Hugging Face login and none is saved. Make a read token at huggingface.co/settings/tokens, save it in the \"Hugging Face token\" card on the Training setup page (Settings), accept the model's terms on its Hugging Face page, and add the model again. Or choose an open copy (for example from unsloth/...).")));
     }
     let tags: Vec<String> = info["tags"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_lowercase)).collect()).unwrap_or_default();
     let files: Vec<(String, f64)> = info["siblings"].as_array().map(|a| a.iter().filter_map(|f| Some((f["rfilename"].as_str()?.to_string(), f["size"].as_f64().unwrap_or(0.0)))).collect()).unwrap_or_default();

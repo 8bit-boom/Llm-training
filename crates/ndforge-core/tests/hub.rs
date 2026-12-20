@@ -32,6 +32,11 @@ fn hf() -> String {
                 let _ = req.respond(tiny_http::Response::from_string(text).with_status_code(code));
                 continue;
             }
+            if path == "/acme/gated-open/resolve/main/config.json" {
+                let ok = req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer hf_FAKETOKEN123");
+                let _ = req.respond(tiny_http::Response::from_string(if ok { "{}" } else { "denied" }).with_status_code(if ok { 200 } else { 403 }));
+                continue;
+            }
             let repo = path.strip_prefix("/api/models/").unwrap_or("").to_string();
             let (code, body): (u16, Value) = match repo.as_str() {
                 "acme/Qwen3.5-7B-Instruct" => (200, chat(json!({"config": {"model_type": "qwen3_5", "architectures": ["Qwen3_5ForCausalLM"], "tokenizer_config": {"chat_template": "x"}}}))),
@@ -42,6 +47,7 @@ fn hf() -> String {
                 "acme/no-license" => (200, chat(json!({"cardData": {}, "tags": ["text-generation"]}))),
                 "acme/huge-70B" => (200, chat(json!({"safetensors": {"total": 70_000_000_000u64}}))),
                 "acme/no-template-check" => (200, chat(json!({"config": {"model_type": "llama"}}))),
+                "acme/gated-open" => (200, chat(json!({"gated": "manual"}))),
                 "acme/gated" => (200, chat(json!({"gated": "manual"}))),
                 "acme/login" => (401, json!({"error": "Invalid username or password."})),
                 "acme/Model-GGUF" => (200, chat(json!({"library_name": "gguf", "siblings": [{"rfilename": "m-Q4.gguf", "size": 4_000_000_000u64}]}))),
@@ -350,4 +356,21 @@ fn a_chat_template_kept_in_its_own_file_is_found() {
     assert!(lookup("acme/template-file-unreadable").is_ok());
     // no template and no file: still a base model
     assert!(lookup("acme/base-model").unwrap_err().0.contains("no chat template"));
+}
+
+
+#[test]
+fn a_gated_model_is_accepted_when_the_saved_token_has_access() {
+    let (_g, _d) = setup();
+    // no token: refused, and the text says to save one in the card
+    let e = lookup("acme/gated-open").unwrap_err().0;
+    assert!(e.contains("gated or private") && e.contains("Hugging Face token") && e.contains("none is saved"), "{e}");
+    // a token that has no access: refused with the "token saved but no access" text
+    ndforge_core::general::token_set("hf_WRONGTOKEN12345").unwrap();
+    let e = lookup("acme/gated-open").unwrap_err().0;
+    assert!(e.contains("although a Hugging Face token is saved") && !e.contains("hf_WRONG"), "{e}");
+    // a token with access: the model is accepted
+    ndforge_core::general::token_set("hf_FAKETOKEN123").unwrap();
+    assert!(lookup("acme/gated-open").is_ok());
+    ndforge_core::general::token_clear().unwrap();
 }
