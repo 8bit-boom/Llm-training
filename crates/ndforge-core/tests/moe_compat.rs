@@ -164,3 +164,19 @@ fn the_qwen4_repository_is_compared_by_its_own_revision() {
     // Inkling's check does not see Qwen4's revision as its own
     assert!(repo_state(&json!({"sha": m.tested_sha, "siblings": []})).changed);
 }
+
+
+#[test]
+fn an_export_of_a_cut_model_stops_early_when_llama_cpp_is_too_old() {
+    use ndforge_core::reshape::moe_compat::llama_ready_for_export as ready;
+    // Inkling needs b12611: an older build is refused with a plain text that names the model, the build and the fix
+    let e = ready("inkling2", Some("b12500")).unwrap_err();
+    assert!(e.contains("b12500") && e.contains("Inkling-2-Mini") && e.contains("b12611") && e.contains("Install the newest") && e.contains("Nothing was started"), "{e}");
+    assert!(ready("inkling2", Some("b12611")).is_ok() && ready("inkling2", Some("b13000")).is_ok());
+    // Qwen4 has its own minimum
+    assert!(ready("qwen4", Some("b12966")).unwrap_err().contains("b12969"));
+    assert!(ready("qwen4", Some("b12969")).is_ok());
+    // other models are never held back, and an unknown or missing build is left to the converter's own message
+    assert!(ready("qwen3_5", Some("b100")).is_ok() && ready("generic", Some("b1")).is_ok());
+    assert!(ready("inkling2", None).is_ok() && ready("inkling2", Some("latest")).is_ok());
+}

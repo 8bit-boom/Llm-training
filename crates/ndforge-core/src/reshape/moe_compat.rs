@@ -117,6 +117,19 @@ pub fn version_at_least(have: &str, need: &str) -> bool {
     !(have.to_ascii_lowercase().contains("dev") && h == n)
 }
 
+/// Before an export starts (it takes long): does the installed llama.cpp know this family's architecture? Only a family with a stated minimum is checked (Inkling-2-Mini, Qwen4-35B-A3B; every other
+/// model is left alone). `tag` is the installed llama.cpp release ("b12649"). Err(plain text) when the build is older than the family needs; Ok when it is new enough, when no llama.cpp record
+/// exists or the tag cannot be read (the converter's own message then says what is wrong, with a hint).
+pub fn llama_ready_for_export(family: &str, tag: Option<&str>) -> std::result::Result<(), String> {
+    let (Some(m), Some(tag)) = (mins_of(family), tag) else { return Ok(()) };
+    match llama_build(tag) {
+        Some(b) if b < m.llama_build => Err(format!(
+            "Your llama.cpp ({tag}) is too old for {}: its converter needs build b{} or newer and would stop with \"Model ... is not supported\". Update it in Settings, llama.cpp (Install the newest), then export again. Nothing was started.",
+            m.name, m.llama_build)),
+        _ => Ok(()),
+    }
+}
+
 /// "b12649" -> 12649
 pub fn llama_build(tag: &str) -> Option<u32> {
     tag.trim().strip_prefix('b').and_then(|n| n.parse().ok())
