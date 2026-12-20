@@ -8,6 +8,7 @@ of the size "mixed_measured", see quantfit.py; the entry of `mixed` in the resul
 imatrix (optional: the importance matrix for the sizes below q8_0, see imatrix.py. It is measured with llama.cpp's llama-imatrix; the GGUF is then made by Unsloth (its
 save_pretrained_gguf(imatrix_file=...)) when the installed build can apply a matrix, else the llama.cpp way. Result: `imatrix` with made / reused / applied / not_applied / notes / file / nextn / via;
 and `via` ("unsloth" | "llama.cpp") for the GGUF step of every export)."""
+import re
 import inspect
 import json
 import os
@@ -103,7 +104,11 @@ def _run(cmd, label):
     rc, tail = imatrix.run_streaming([str(c) for c in cmd], _stop_info(_JOB["cfg"]), 1, label=None, log_tail=True)
     if rc != 0:
         last = imatrix.tail_note(tail)
-        err = ToolFailed(f"{label} failed (exit code {rc})." + (f" Last lines:\n{last}" if last else " See the log."))
+        text = f"{label} failed (exit code {rc})." + (f" Last lines:\n{last}" if last else " See the log.")
+        if last and re.search(r"Model \S+ is not supported", last):
+            text += ("\nWhat this means: your llama.cpp does not know this model's architecture yet (its converter is older than the model). "
+                     "Update it in Settings, llama.cpp (Install the newest), then export again.")
+        err = ToolFailed(text)
         err.tail = list(tail or [])
         raise err
 

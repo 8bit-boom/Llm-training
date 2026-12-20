@@ -483,6 +483,13 @@ pub fn restore_vision(p: &Project, export: &str, kill: &AtomicBool, on_event: &m
 }
 
 /// Makes the GGUF of a run in the worker and writes the Modelfile and the model card next to it.
+/// The installed llama.cpp must know the model's architecture (Inkling-2-Mini, Qwen4-35B-A3B): stop before anything is made, with a plain text, instead of failing deep in the converter.
+fn check_llama_for(family: &str) -> Result<()> {
+    let cfg = crate::envmgr::llamacpp::Config::from_env();
+    let tag = crate::envmgr::llamacpp::read_info(&cfg.install_dir()).ok().flatten().map(|i| i.tag);
+    crate::reshape::moe_compat::llama_ready_for_export(family, tag.as_deref()).map_err(Error::new)
+}
+
 pub fn execute(p: &Project, run: &str, quant: &str, num_ctx: u32, kill: &AtomicBool, on_event: &mut dyn FnMut(Value)) -> Result<Value> {
     execute_what(p, run, quant, num_ctx, "gguf", kill, on_event)
 }
@@ -545,6 +552,9 @@ pub fn execute_many_full(p: &Project, run: &str, quants: &[String], num_ctx: u32
     // one size: the worker writes straight into its export; several: into a work folder, from which each size moves into its own export
     let list = if want_gguf { list } else { list[..1].to_vec() };
     let many = want_gguf && list.len() > 1;
+    if want_gguf {
+        check_llama_for(&family)?;
+    }
     let name_of = |q: &str| if want_gguf { format!("{run}-{q}") } else { format!("{run}-merged") };
     let out = if many { exports_dir(p).join(format!("{run}-gguf-work")) } else { exports_dir(p).join(name_of(&list[0])) };
     let _ = std::fs::remove_dir_all(if many { out.clone() } else { out.join("__none__") });
@@ -860,6 +870,7 @@ fn execute_folder(p: &Project, j: &FolderJob, quants: &[String], num_ctx: u32, t
     if !py.is_file() {
         return Err(Error::new("The training software is not installed yet. Open \"Training setup\" first."));
     }
+    check_llama_for(&j.family)?;
     let work = exports_dir(p).join(format!("{}-gguf-work", j.name));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;

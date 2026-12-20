@@ -134,3 +134,13 @@ def test_an_export_that_fails_in_the_converter_sends_the_last_lines_to_the_windo
     assert text.startswith("The GGUF conversion failed (exit code 1). Last lines:")
     assert "assert self.opt_num_mtp_layers != 0" in text and "AssertionError" in text
     assert "Someone" not in text and "<user>" in text
+
+
+def test_an_unsupported_architecture_gets_a_plain_hint_to_update_llama_cpp(tmp_path):
+    script = "import sys\nprint('INFO:hf-to-gguf:Model architecture: Inkling2LoopForConditionalGeneration', file=sys.stderr)\nprint('ERROR:hf-to-gguf:Model Inkling2LoopForConditionalGeneration is not supported', file=sys.stderr)\nsys.exit(1)\n"
+    c = conv(tmp_path, script)
+    with pytest.raises(RuntimeError) as e:
+        exportjob.convert_to(c, folder(tmp_path), tmp_path / "out.gguf")
+    msg = str(e.value)
+    assert msg.startswith("The GGUF conversion failed (exit code 1). Last lines:")
+    assert "is not supported" in msg and "llama.cpp does not know this model's architecture" in msg and "Install the newest" in msg
